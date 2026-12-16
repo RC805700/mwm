@@ -2312,6 +2312,30 @@ request_control(void *user, const cui_component_slider_request *request)
 		slider->request = (int)round(request->requested);
 }
 
+static int
+control_slider(Frame *f, ShellControlSlider *slider, int id, cui_rect track, const char *name,
+               int value, int minimum, int adjustable, cui_color fg, cui_color bg, cui_color accent)
+{
+	float scale = f->font->scale;
+	cui_theme theme = cui_theme_dark();
+	theme.radius = 4*scale;
+	cui_begin_absolute_box(f->ui, id, (cui_box){.width = track.w, .height = track.h}, track);
+	cui_slider_events(f->ui, id+1, &theme, cui_string(name), MAX(minimum, MIN(100, value)), &slider->state,
+	                  (cui_slider_options){.minimum = minimum, .maximum = 100, .step = 1,
+	                                       .disabled = !adjustable},
+	                  (cui_slider_style_options){.width = track.w, .track_height = 7*scale, .hit_height = track.h,
+	                                             .hide_label = true, .custom_colors = true,
+	                                             .track_color = alpha(fg, 36), .fill_color = accent},
+	                  (cui_component_slider_handler){request_control, slider});
+	cui_end_box(f->ui);
+	int shown = slider->state.dragging ? (int)slider->state.preview : value;
+	if (adjustable) {
+		float x = track.x + track.w * (MAX(minimum, shown)-minimum) / (100-minimum);
+		box(f, id+2, (cui_rect){x-5*scale, track.y+9*scale, 10*scale, 10*scale}, 5*scale, fg, bg, 1, 0);
+	}
+	return shown;
+}
+
 static void
 control_row(Frame *f, ShellPanel *p, const Controls *controls, enum Control kind, cui_rect row,
             cui_color fg, cui_color bg, cui_color muted, cui_color accent)
@@ -2324,30 +2348,15 @@ control_row(Frame *f, ShellPanel *p, const Controls *controls, enum Control kind
 	int value = controls_value(controls, kind);
 	int floor = battery && data->limit < 0 ? 0 : data->minimum;
 	int adjustable = data->available && data->adjustable && floor < 100;
-	const char *name = kind == ControlVolume ? "Output" : control_name[kind];
+	const char *name = kind == ControlVolume ? "Output" : kind == ControlBrightness ? "Laptop display" : control_name[kind];
 	float x = row.x, y = row.y, w = row.w;
 	float track_y = y + MIN(52*scale, row.h-53*scale);
 	cui_rect track = {x+17*scale, track_y, w-34*scale, 28*scale};
-	int bounded = MAX(floor, MIN(100, value));
-	cui_theme theme = cui_theme_dark();
-	theme.radius = 4*scale;
-	cui_begin_absolute_box(f->ui, id+3, (cui_box){.width = track.w, .height = track.h}, track);
-	cui_slider_events(f->ui, id+4, &theme, cui_string(battery ? "Charging limit" : name),
-	                  bounded, &slider->state,
-	                  (cui_slider_options){.minimum = floor, .maximum = 100, .step = 1,
-	                                       .disabled = !adjustable},
-	                  (cui_slider_style_options){.width = track.w, .track_height = 7*scale, .hit_height = track.h,
-	                                             .hide_label = true, .custom_colors = true,
-	                                             .track_color = alpha(fg, 36), .fill_color = accent},
-	                  (cui_component_slider_handler){request_control, slider});
-	cui_end_box(f->ui);
-	int shown = slider->state.dragging ? (int)slider->state.preview : value;
+	int shown = control_slider(f, slider, id+3, track, battery ? "Charging limit" : name,
+	                           value, floor, adjustable, fg, bg, accent);
 	hit(f, row, ActControlRow, kind);
-	if (adjustable) {
+	if (adjustable)
 		hit(f, track, ActControlTrack, kind);
-		float xx = track.x + track.w * (MAX(floor, shown)-floor) / (100-floor);
-		box(f, id+5, (cui_rect){xx-5*scale, track.y+9*scale, 10*scale, 10*scale}, 5*scale, fg, bg, 1, 0);
-	}
 	int level = battery ? data->level : shown;
 	level_icon(f, id+20, (cui_rect){x+15*scale, y+16*scale, 22*scale, 22*scale}, kind, data, level, fg, bg, accent);
 	label(f, id+1, (cui_rect){x+45*scale, y+12*scale, w-105*scale, 30*scale}, name, fg, f->size, medium, CUI_ALIGN_START);
@@ -2388,11 +2397,83 @@ control_row(Frame *f, ShellPanel *p, const Controls *controls, enum Control kind
 	}
 }
 
+enum { BrightnessLaptopHeight = 113, BrightnessExternalHeight = 92, BrightnessPagerHeight = 34 };
+
+static void
+brightness_size(const Config *config, ShellPanel *panel, int external)
+{
+	int laptop = MIN(panel->clock_limit, config_px(config, BrightnessLaptopHeight));
+	int row = config_px(config, BrightnessExternalHeight);
+	int available = panel->clock_limit - laptop;
+	int pager = available / row < external ? config_px(config, BrightnessPagerHeight) : 0;
+	panel->brightness_rows = MIN(external, MAX(0, (available-pager)/row));
+	panel->brightness_first = MAX(0, MIN(panel->brightness_first, external-panel->brightness_rows));
+	int height = laptop + panel->brightness_rows*row + (panel->brightness_rows ? pager : 0);
+	if (!config->topbar)
+		panel->window_y += panel->height - height;
+	panel->height = height;
+}
+
+static void
+brightness_panel(Frame *f, ShellPanel *p, const Controls *controls, const ExternalBrightness *external,
+                 cui_rect body, cui_color fg, cui_color bg, cui_color muted, cui_color accent, cui_color outline)
+{
+	const float scale = f->font->scale;
+	int row_height = config_px(f->config, BrightnessExternalHeight);
+	cui_rect laptop = {body.x, body.y, body.w, MIN(body.h, config_px(f->config, BrightnessLaptopHeight))};
+	control_row(f, p, controls, ControlBrightness, laptop, fg, bg, muted, accent);
+	float y = laptop.y+laptop.h;
+	for (int i = 0; i < p->brightness_rows; ++i) {
+		int index = p->brightness_first+i;
+		const ExternalDisplay *display = external_brightness_row(external, index);
+		ShellExternalSlider *slider = &p->external[index];
+		if (slider->serial != display->serial)
+			*slider = (ShellExternalSlider){.serial = display->serial, .slider.request = -1};
+		int id = 250+index*12;
+		cui_rect row = {body.x, y, body.w, row_height};
+		cui_rect track = {row.x+17*scale, y+57*scale, row.w-34*scale, 28*scale};
+		box(f, id, (cui_rect){track.x, y, track.w, scale}, 0, outline, transparent, 0, 0);
+		int value = control_slider(f, &slider->slider, id+1, track, display->model,
+		                           external_brightness_value(external, display), 0, 1, fg, bg, accent);
+		hit(f, row, ActExternalRow, display->serial);
+		hit(f, track, ActExternalTrack, display->serial);
+		label(f, id+4, (cui_rect){track.x, y+10*scale, row.w-92*scale, 26*scale},
+		      display->model, fg, f->size, medium, CUI_ALIGN_START);
+		label(f, id+5, (cui_rect){track.x, y+34*scale, track.w, 21*scale},
+		      display->port, muted, MAX(11*scale, f->size-4*scale), regular, CUI_ALIGN_START);
+		char percent[12];
+		snprintf(percent, sizeof percent, "%d%%", value);
+		label(f, id+6, (cui_rect){row.x+row.w-76*scale, y+10*scale, 59*scale, 26*scale},
+		      percent, accent, f->size, mono, CUI_ALIGN_END);
+		y += row_height;
+	}
+	int total = external_brightness_count(external);
+	if (!p->brightness_rows || p->brightness_rows == total)
+		return;
+	cui_rect previous = {body.x+17*scale, y, 30*scale, 28*scale};
+	cui_rect next = {body.x+body.w-47*scale, y, 30*scale, 28*scale};
+	if (p->brightness_first) {
+		glyph(f, 1040, previous.x+7*scale, y+6*scale, 16*scale, ActPresetPrevious, accent);
+		hit(f, previous, ActBrightnessPage, -1);
+	}
+	if (p->brightness_first+p->brightness_rows < total) {
+		glyph(f, 1041, next.x+7*scale, y+6*scale, 16*scale, ActPresetNext, accent);
+		hit(f, next, ActBrightnessPage, 1);
+	}
+	char range[32];
+	snprintf(range, sizeof range, "%d–%d of %d", p->brightness_first+1, p->brightness_first+p->brightness_rows, total);
+	label(f, 1042, (cui_rect){previous.x+previous.w, y, next.x-previous.x-previous.w, previous.h},
+	      range, muted, f->size-3*scale, regular, CUI_ALIGN_CENTER);
+}
+
 int
 shell_panel_draw(const ShellHost *host, const ShellFont *font, unsigned revision,
                  const Config *c, ShellPanel *p, const ShellTimer *timer,
-                 const Controls *controls, const ShellEntry *entries, int count, time_t now, double tick)
+                 const Controls *controls, const ExternalBrightness *external, const ShellEntry *entries,
+                 int count, time_t now, double tick)
 {
+	if (p->kind == ActBrightness)
+		brightness_size(c, p, external_brightness_count(external));
 	int w = p->width+2*p->pad, h = (p->clock_height ? p->clock_height : p->height)+2*p->pad;
 	if (!p->win || !shell_surface_begin(host, font, revision, &p->surface, p->win, w, h, 0.016))
 		return 0;
@@ -2415,6 +2496,8 @@ shell_panel_draw(const ShellHost *host, const ShellFont *font, unsigned revision
 		float scale = font->scale;
 		box(&f, 145, (cui_rect){body.x+17*scale, input.y, body.w-34*scale, scale}, 0, outline, transparent, 0, 0);
 		control_row(&f, p, controls, ControlInput, input, fg, bg, muted, accent);
+	} else if (control == ControlBrightness) {
+		brightness_panel(&f, p, controls, external, body, fg, bg, muted, accent, outline);
 	} else if (control >= 0) {
 		control_row(&f, p, controls, control, body, fg, bg, muted, accent);
 	} else if (p->kind == ActCalendar)

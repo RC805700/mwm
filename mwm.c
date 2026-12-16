@@ -380,6 +380,9 @@ static ShellTooltip tooltip;
 static ShellTimer timer;
 static ShellSystem system_stats;
 static Controls controls;
+static ExternalBrightness external_brightness = {.fd = -1};
+static unsigned brightness_numlock;
+static int brightness_grabbed;
 static unsigned hidden_segments;
 static double system_next;
 static unsigned int theme_revision;
@@ -397,6 +400,38 @@ static void openpanel(Monitor *, enum ShellAction, float anchor, Time);
 static void adjust_control(int kind, int direction);
 static void panel_event(XEvent *);
 static int ui_tick(void);
+
+static void
+brightness_grab(int enable)
+{
+	if (!enable && !brightness_grabbed)
+		return;
+	unsigned locks[] = {0, LockMask, brightness_numlock, LockMask | brightness_numlock};
+	for (size_t i = 0; i < LENGTH(locks); ++i)
+		for (int button = Button4; button <= Button5; ++button)
+			if (enable)
+				XGrabButton(dpy, button, Mod1Mask | locks[i], root, True, ButtonPressMask,
+				            GrabModeAsync, GrabModeAsync, None, None);
+			else
+				XUngrabButton(dpy, button, Mod1Mask | locks[i], root);
+	brightness_grabbed = enable;
+}
+
+static void
+brightness_keymap(void)
+{
+	brightness_grab(0);
+	brightness_numlock = 0;
+	KeyCode numlock = XKeysymToKeycode(dpy, XK_Num_Lock);
+	XModifierKeymap *map = XGetModifierMapping(dpy);
+	if (map) {
+		for (int i = 0; numlock && i < 8*map->max_keypermod; ++i)
+			if (map->modifiermap[i] == numlock)
+				brightness_numlock |= 1u << (i/map->max_keypermod);
+		XFreeModifiermap(map);
+	}
+	brightness_grab(external_brightness_count(&external_brightness) > 0);
+}
 
 static int
 panel_action(enum ShellAction action)
@@ -2016,12 +2051,34 @@ control_button(int control, unsigned button)
 }
 
 static int
+alt_wheel(const XButtonEvent *event)
+{
+	unsigned modifiers = ShiftMask | ControlMask | Mod1Mask | Mod2Mask | Mod3Mask | Mod4Mask | Mod5Mask;
+	return (event->button == Button4 || event->button == Button5) &&
+	       (event->state & modifiers & ~brightness_numlock) == Mod1Mask;
+}
+
+static int
+adjust_external(unsigned serial, unsigned button)
+{
+	int delta = controls_step(&settings, ControlBrightness);
+	int changed = external_brightness_set(&external_brightness, serial, button == Button4 ? delta : -delta, 1);
+	if (changed && panel.kind == ActBrightness)
+		panel_dirty = 1;
+	return changed;
+}
+
+static int
 bar_adjust(const Monitor *m, ShellHit hit, int x, int y, const XButtonEvent *event)
 {
 	unsigned button = event->button;
 	int control = shell_panel_control(hit.action);
 	if (control == ControlVolume && (event->state & Mod1Mask))
 		control = ControlInput;
+	if (control == ControlBrightness && alt_wheel(event)) {
+		adjust_external(0, button);
+		return 1;
+	}
 	if (button == Button3 && hit.action == ActPalette && m->sel) {
 		copytitle(m->sel, event->time);
 		return 1;
@@ -2050,6 +2107,19 @@ buttonpress(XEvent *e)
 	XButtonPressedEvent *ev = &e->xbutton;
 
 	m = wintomon(ev->window);
+	if (alt_wheel(ev) && brightness_grabbed) {
+		Monitor *under_pointer = recttomon(ev->x_root, ev->y_root, 1, 1);
+		if (barvisible && under_pointer && ev->y_root >= under_pointer->by && ev->y_root < under_pointer->by + bh) {
+			ShellHit hit = shell_hit(under_pointer->bar.hits, under_pointer->bar.nhits,
+			                         ev->x_root-under_pointer->mx, ev->y_root-under_pointer->by);
+			if (hit.action == ActVolume) {
+				control_button(ControlInput, ev->button);
+				return;
+			}
+		}
+		if (adjust_external(0, ev->button))
+			return;
+	}
 	if (m && m != selmon) {
 		unfocus(selmon->sel, 1);
 		selmon = m;
@@ -2302,6 +2372,8 @@ mappingnotify(XEvent *e)
 {
 	XMappingEvent *ev = &e->xmapping;
 	XRefreshKeyboardMapping(ev);
+	if (ev->request == MappingModifier)
+		brightness_keymap();
 }
 
 void
@@ -4123,6 +4195,7 @@ setup(const RestartState *state)
 	Atom utf8string;
 
 	sigchld(0);
+	brightness_keymap();
 
 	/* tag defaults */
 	for (int i = 0; i < MAX_TAGS; i++) {
@@ -4238,6 +4311,7 @@ cleanup(void)
 	running = 0;
 	XDeleteProperty(dpy, root, window_motion_atom);
 	controls_reset(&controls);
+	external_brightness_cancel(&external_brightness);
 	shell_panel_close(&shell, &panel);
 	if (input_method)
 		XCloseIM(input_method);
@@ -4467,6 +4541,7 @@ restart(Window requestor)
 		restart_args(args, RESTART_RESUME, fd_arg);
 		XFlush(dpy);
 		controls_reset(&controls);
+		external_brightness_cancel(&external_brightness);
 		fexecve(fd, args, environ);
 		detail = "cannot execute the replacement";
 	}
@@ -4814,6 +4889,8 @@ openpanel(Monitor *m, enum ShellAction action, float anchor, Time event_time)
 		return;
 	if (shell_panel_open(&shell, &settings, &panel, action, m->num,
 	                     m->mx, m->my, m->mw, m->mh, m->by, bh, anchor, event_time)) {
+		if (action == ActBrightness)
+			external_brightness.next_detect = 0;
 		if (action == ActClock && input_method) {
 			panel.ic = XCreateIC(input_method, XNInputStyle, XIMPreeditNothing | XIMStatusNothing,
 			                     XNClientWindow, panel.win, XNFocusWindow, panel.win, NULL);
@@ -5056,6 +5133,11 @@ panel_key(XKeyEvent *event)
 	}
 	int control = shell_panel_control(panel.kind);
 	if (control >= 0) {
+		if (control == ControlBrightness && (key == XK_Page_Up || key == XK_Page_Down)) {
+			panel.brightness_first += key == XK_Page_Up ? -panel.brightness_rows : panel.brightness_rows;
+			panel_dirty = 1;
+			return;
+		}
 		if (control == ControlVolume && (event->state & Mod1Mask))
 			control = ControlInput;
 		if (key == XK_Left || key == XK_Down || key == XK_KP_Left || key == XK_KP_Down)
@@ -5156,13 +5238,32 @@ panel_event(XEvent *e)
 			int x = click->x_root - m->mx, y = click->y_root - m->by;
 			ShellHit hit = shell_hit(m->bar.hits, m->bar.nhits, x, y);
 			if (bar_adjust(m, hit, x, y, click))
-				break;
+				return;
 			if (click->button == Button1 && hit.action != was && panel_action(hit.action))
 				openpanel(m, hit.action, m->mx + hit.rect.x + hit.rect.w / 2, click->time);
 		}
+		if (was == ActBrightness && alt_wheel(click))
+			adjust_external(0, click->button);
 		return;
 	}
 	ShellHit hit = shell_hit(panel.hits, panel.nhits, click->x, click->y);
+	if (control == ControlBrightness) {
+		if (alt_wheel(click)) {
+			adjust_external(0, click->button);
+			return;
+		}
+		if (hit.action == ActExternalRow || hit.action == ActExternalTrack) {
+			if (click->button == Button4 || click->button == Button5)
+				adjust_external(hit.value, click->button);
+			if (click->button != Button1)
+				return;
+		}
+		if (click->button == Button1 && hit.action == ActBrightnessPage) {
+			panel.brightness_first += hit.value * panel.brightness_rows;
+			panel_dirty = 1;
+			return;
+		}
+	}
 	if (control == ControlVolume &&
 	    ((click->state & Mod1Mask) ||
 	     ((hit.action == ActControlRow || hit.action == ActControlTrack) && hit.value == ControlInput)))
@@ -5412,6 +5513,13 @@ ui_tick(void)
 	if (enabled & (1u << ControlVolume))
 		enabled |= 1u << ControlInput;
 	int controls_timeout = controls_tick(&controls, &settings, enabled, ConnectionNumber(dpy), tick, &controls_changed);
+	int brightness_changed = 0;
+	int brightness_timeout = external_brightness_tick(&external_brightness, ConnectionNumber(dpy), tick, &brightness_changed);
+	controls_timeout = MIN(controls_timeout, brightness_timeout);
+	if (brightness_changed) {
+		brightness_grab(external_brightness_count(&external_brightness) > 0);
+		panel_dirty |= panel.win && panel.kind == ActBrightness;
+	}
 	if (controls_changed) {
 		drawbars();
 		panel_dirty |= panel.win && control >= 0;
@@ -5441,10 +5549,10 @@ ui_tick(void)
 		if (count)
 			panel.selected = MIN(panel.selected, count - 1);
 		shell_panel_draw(&shell, &shellfont, theme_revision, &settings, &panel,
-		                 &timer, &controls, entries, count, now, tick);
+		                 &timer, &controls, &external_brightness, entries, count, now, tick);
 		enum ShellAction action = shell_hit(panel.hits, panel.nhits, panel.hover_x, panel.hover_y).action;
 		int style = action == ActTimerInput || action == ActTimerMessage || action == ActPaletteInput
-		          ? CurText : action == ActNone || action == ActControlRow ? CurNormal : CurHand;
+		          ? CurText : action == ActNone || action == ActControlRow || action == ActExternalRow ? CurNormal : CurHand;
 		if (style != panel.pointer) {
 			XChangeActivePointerGrab(dpy, ButtonPressMask | ButtonReleaseMask | PointerMotionMask,
 			                         cursor[style], CurrentTime);
@@ -5456,6 +5564,16 @@ ui_tick(void)
 				set_control(i, panel.sliders[i].request);
 				panel.sliders[i].request = -1;
 				controls_timeout = 1;
+			}
+		if (panel.kind == ActBrightness)
+			for (int i = panel.brightness_first; i < panel.brightness_first+panel.brightness_rows; ++i) {
+				ShellExternalSlider *slider = &panel.external[i];
+				if (slider->slider.request >= 0) {
+					external_brightness_set(&external_brightness, slider->serial, slider->slider.request, 0);
+					slider->slider.request = -1;
+					panel_dirty = 1;
+					controls_timeout = 1;
+				}
 			}
 	}
 	if (can_animate)
@@ -5506,6 +5624,7 @@ run(void)
 		if (monitor_change && monitor_change <= shell_seconds()) {
 			monitor_change = 0;
 			updategeom();
+			external_brightness.next_detect = 0;
 		}
 		int timeout = ui_tick();
 		if (monitor_change)

@@ -5,7 +5,7 @@
 #include "cui/cui_icon.h"
 
 enum TrayHitKind { HitRadio, HitScan, HitRow, HitForget, HitField, HitAccept, HitCancel, HitWifi,
-                 HitVpn, HitHidden, HitVisible, HitClear, HitBack, HitDisplayAction, HitBrightness };
+                 HitVpn, HitHidden, HitVisible, HitClear, HitBack, HitDisplayAction };
 enum TrayCursor { TrayCursorNormal, TrayCursorHand, TrayCursorText, TrayCursorCount };
 typedef struct {
 	cui_rect rect;
@@ -41,12 +41,6 @@ typedef struct {
 	unsigned revision;
 	int screen, icon_w, icon_h, pad, width, height, x, y, offset_y, direction;
 	int hover_x, hover_y, scroll, visible_rows, selected, tab;
-	int randr_event;
-	unsigned numlock;
-	gboolean brightness_grabbed;
-	char *brightness_drag;
-	cui_rect brightness_track;
-	int brightness_min, brightness_preview;
 	char *expanded;
 	int detail_scroll, detail_viewport;
 	cui_rect detail_bounds;

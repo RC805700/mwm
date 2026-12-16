@@ -10,9 +10,9 @@ CUI_READY = $(CUI_BUILD)/.mwm-built
 CUI_LIBS = $(CUI_BUILD)/libcui_software.a $(CUI_BUILD)/libcui_text.a \
            $(CUI_BUILD)/libcui_bidi.a $(CUI_BUILD)/libcui.a
 
-SRC = mwm.c mwm_config.c shell.c controls.c activity.c util.c
+SRC = mwm.c mwm_config.c shell.c controls.c external_brightness.c activity.c util.c
 OBJ = $(SRC:.c=.o)
-TRAY_OBJ = tray.o tray_ui.o tray_bus.o tray_wifi.o tray_secrets.o tray_bluetooth.o tray_nod.o tray_displays.o tray_brightness.o
+TRAY_OBJ = tray.o tray_ui.o tray_bus.o tray_wifi.o tray_secrets.o tray_bluetooth.o tray_nod.o tray_displays.o
 
 all: mwm mwmc mwm-tray
 
@@ -21,6 +21,8 @@ all: mwm mwmc mwm-tray
 
 mwm.o shell.o mwm_config.o controls.o activity.o: $(CUI_READY) shell.h controls.h activity.h mwm_config.h
 shell.o: font_assets.h
+mwm.o shell.o external_brightness.o $(TRAY_OBJ): external_brightness.h
+external_brightness.o: controls.h mwm_config.h
 mwm.o mwmc.o util.o: util.h config.mk
 mwm.o mwmc.o: ipc.h
 
@@ -47,11 +49,10 @@ $(TRAY_OBJ): %.o: %.c $(CUI_READY) shell.h mwm_config.h tray.h config.mk
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(TRAY_CFLAGS) -c $<
 
 tray.o tray_ui.o: tray_window.h
-tray.o tray_ui.o tray_brightness.o: tray_brightness.h controls.h
 tray_wifi.o tray_secrets.o: tray_wifi.h
 
-mwm-tray: $(TRAY_OBJ) shell.o mwm_config.o controls.o activity.o $(CUI_READY)
-	$(CC) $(LDFLAGS) -o $@ $(TRAY_OBJ) shell.o mwm_config.o controls.o activity.o $(CUI_LIBS) $(LIBS) $(TRAY_LIBS)
+mwm-tray: $(TRAY_OBJ) shell.o mwm_config.o controls.o external_brightness.o activity.o $(CUI_READY)
+	$(CC) $(LDFLAGS) -o $@ $(TRAY_OBJ) shell.o mwm_config.o controls.o external_brightness.o activity.o $(CUI_LIBS) $(LIBS) $(TRAY_LIBS)
 
 mwmc.o: mwmc.c completions.h
 

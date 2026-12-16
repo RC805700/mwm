@@ -100,7 +100,7 @@ and standard utilities including `awk`, `sha256sum`, and `mktemp`.
 | Bluetooth applet | BlueZ (`bluetoothd`) on the system D-Bus and a Bluetooth adapter. |
 | Notifications applet | nod on the same X screen and session D-Bus. Recent history and native tray replacement require nod v0.2.0 or later. [nod releases](https://github.com/mattmezza/nod/releases) |
 | Displays applet | [Undocked](https://github.com/mattmezza/undocked) on the same X display. |
-| External display brightness | Optional `ddcutil` and a monitor with DDC/CI brightness control. The external sliders and Alt-scroll shortcut are available when `ddcutil` can communicate with a supported monitor. |
+| External display brightness | Optional `ddcutil` and a monitor with DDC/CI brightness control. The bar's brightness popup shows supported monitors when `ddcutil` can communicate with them. |
 | Timer alerts | `notify-send` (usually from libnotify) and a notification daemon such as nod, or your configured timer hook. |
 | Audio output and input | `wpctl` from WirePlumber and a running PipeWire audio session. |
 | Brightness | A Linux backlight device. Changing brightness needs `brightnessctl` and permission to control the device. |
@@ -279,9 +279,14 @@ returns on a different connector. This state lasts through suspend and
   on the default input. You can also scroll or right-click on either row in the
   popup. Adjusting the input level preserves its mute state.
   Right-click brightness to switch between 0% and the previous level. The first
-  restore uses 50% if there's no previous reading. Brightness uses `brightnessctl`
-  on the selected backlight. The battery icon shows actual charge, while its slider
-  controls the charging limit on devices that allow the user to write it.
+  restore uses 50% if there's no previous reading. The brightness popup lists
+  the laptop first, followed by connected external monitors whose brightness
+  can be controlled. Each external row shows its model and connector or bus.
+  Hold **Alt** and scroll to adjust the first external monitor, even with the
+  popup closed. The sound icon keeps its Alt-scroll shortcut for audio input.
+  The laptop uses `brightnessctl`. External sliders and their shortcut require
+  `ddcutil` in `PATH` and access to the monitor. The battery icon shows actual
+  charge, while its slider controls the charging limit on writable devices.
   The popup shows charging state and estimates time to charge or discharge when
   the battery driver provides enough data.
   Set devices, scroll steps, refresh rate, and popup width under `[controls]`.
@@ -452,14 +457,6 @@ or apply a quick layout or a matching saved preset. After a layout change,
 choose **Keep layout** or **Revert** in the panel. Undocked restores the
 previous layout if its confirmation timer expires. **Open Undocked** opens the
 editor for arranging displays, changing modes and managing presets.
-
-The brightness sliders list the laptop display first, followed by connected
-external monitors with DDC/CI brightness control. External rows show the
-connector or bus and monitor model. With the Displays applet running, hold
-**Alt** and scroll up or down to adjust the first external monitor in the
-list, even when the panel is closed. Each notch uses `[controls]`
-`brightness_step`. The laptop slider uses `brightnessctl`. External sliders
-and the shortcut require `ddcutil` in `PATH` and access to the monitor.
 
 **Side by side** aligns the bottom edges, and **Stacked** aligns horizontal
 centers. With three displays, **Two above, one below** aligns the upper pair

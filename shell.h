@@ -3,6 +3,7 @@
 
 #include "mwm_config.h"
 #include "controls.h"
+#include "external_brightness.h"
 #include "activity.h"
 #include "cui/cui_chart.h"
 #include "cui/cui_software.h"
@@ -39,7 +40,8 @@ enum ShellAction {
 	ActTimerCancel, ActTimerInPreset, ActTimerAtPreset, ActZonePrevious, ActZoneNext, ActChoose,
 	ActBattery, ActVolume, ActBrightness, ActMonthGrid, ActYearGrid, ActCalendarMonth,
 	ActCalendarYear, ActCalendarDay, ActTimerToggle, ActPresetPrevious, ActPresetNext, ActCopyTime, ActTimerFoldOpen,
-	ActTimerMessage, ActPaletteInput, ActControlRow, ActControlTrack
+	ActTimerMessage, ActPaletteInput, ActControlRow, ActControlTrack,
+	ActExternalRow, ActExternalTrack, ActBrightnessPage
 };
 
 typedef struct {
@@ -138,6 +140,11 @@ typedef struct {
 } ShellControlSlider;
 
 typedef struct {
+	ShellControlSlider slider;
+	unsigned serial;
+} ShellExternalSlider;
+
+typedef struct {
 	ShellSurface surface;
 	Window win;
 	XIC ic;
@@ -149,11 +156,13 @@ typedef struct {
 	int window_height, clock_height;
 	cui_rect preset_area;
 	int hover_x, hover_y, pointer;
-	ShellHit hits[52];
+	ShellHit hits[52 + 2*ExternalDisplayLimit];
 	int nhits;
 	char input[128], timer_error[96], message[TimerMessageSize];
 	double opened;
 	ShellControlSlider sliders[ControlCount];
+	ShellExternalSlider external[ExternalDisplayLimit];
+	int brightness_first, brightness_rows;
 } ShellPanel;
 
 typedef struct {
@@ -206,7 +215,8 @@ void shell_panel_end_input(ShellPanel *);
 cui_rect shell_panel_body(const Config *, const ShellPanel *);
 int shell_panel_draw(const ShellHost *, const ShellFont *, unsigned revision,
                      const Config *, ShellPanel *, const ShellTimer *,
-                     const Controls *, const ShellEntry *, int count, time_t now, double tick);
+                     const Controls *, const ExternalBrightness *, const ShellEntry *,
+                     int count, time_t now, double tick);
 int shell_panel_control(enum ShellAction);
 void shell_panel_pointer(ShellPanel *, cui_event_type, int x, int y);
 void shell_calendar_shift(ShellPanel *, int months);

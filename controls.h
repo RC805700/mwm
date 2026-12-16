@@ -2,6 +2,7 @@
 #define MWM_CONTROLS_H
 
 #include "mwm_config.h"
+#include <stddef.h>
 #include <sys/types.h>
 
 enum Control { ControlBattery, ControlVolume, ControlBrightness, ControlInput, ControlCount };
@@ -30,5 +31,6 @@ int controls_value(const Controls *, enum Control);
 void controls_set(Controls *, enum Control, int value);
 void controls_toggle(Controls *, enum Control);
 int controls_step(const Config *, enum Control);
+int controls_command(char *const argv[], char *output, size_t size);
 
 #endif

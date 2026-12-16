@@ -104,8 +104,8 @@ find_device(const char *base, const char *preferred, const char *probe, char dev
 }
 
 /* Only the background worker waits for helpers. */
-static int
-run(char *const argv[], char *output, size_t size)
+int
+controls_command(char *const argv[], char *output, size_t size)
 {
 	int pipefd[2];
 	if (pipe(pipefd) < 0)
@@ -205,7 +205,7 @@ read_brightness(const Config *config, int request, int restore)
 		snprintf(level, sizeof level, "%d", raw);
 		char *args[] = {"brightnessctl", "-q", "-c", "backlight", "-d", strrchr(device, '/') + 1,
 		                "-n0", "set", level, NULL};
-		data.failed = current < 0 || !run(args, NULL, 0);
+		data.failed = current < 0 || !controls_command(args, NULL, 0);
 		current = number(device, "brightness");
 		if (request == ToggleControl && current != raw)
 			data.failed = 1;
@@ -225,24 +225,24 @@ read_volume(const Config *config, enum Control kind, int request)
 	char *node = kind == ControlInput ? "@DEFAULT_AUDIO_SOURCE@" : (char *)config->audio_sink;
 	if (request == ToggleControl) {
 		char *mute[] = {"wpctl", "set-mute", "--", node, "toggle", NULL};
-		data.failed = !run(mute, NULL, 0);
+		data.failed = !controls_command(mute, NULL, 0);
 	} else if (request >= 0) {
 		char level[16];
 		snprintf(level, sizeof level, "%d%%", request);
 		char *set[] = {"wpctl", "set-volume", "--limit", "1.0", "--", node, level, NULL};
-		data.failed = !run(set, NULL, 0);
+		data.failed = !controls_command(set, NULL, 0);
 	}
 	char output[128];
 	char *get[] = {"wpctl", "get-volume", "--", node, NULL};
 	double volume;
-	if (run(get, output, sizeof output) && sscanf(output, "Volume: %lf", &volume) == 1
+	if (controls_command(get, output, sizeof output) && sscanf(output, "Volume: %lf", &volume) == 1
 	    && isfinite(volume) && volume >= 0) {
 		data.available = data.adjustable = 1;
 		data.level = (int)round(100 * fmin(volume, 1.0));
 		data.muted = strstr(output, "[MUTED]") != NULL;
 		if (kind == ControlVolume && data.muted && request > 0 && !data.failed) {
 			char *unmute[] = {"wpctl", "set-mute", "--", node, "0", NULL};
-			data.failed = !run(unmute, NULL, 0);
+			data.failed = !controls_command(unmute, NULL, 0);
 			data.muted = data.failed;
 		}
 	}

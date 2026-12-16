@@ -32,7 +32,6 @@ typedef struct {
 } TrayPrompt;
 
 typedef struct Tray Tray;
-typedef struct TrayBrightness TrayBrightness;
 typedef void (*TrayAnswer)(Tray *, gboolean);
 typedef void (*TrayReply)(Tray *, GVariant *, GError *, gpointer);
 
@@ -55,7 +54,6 @@ struct Tray {
 	TrayPrompt prompt;
 	unsigned prompt_serial;
 	TrayAnswer answer;
-	TrayBrightness *brightness;
 	gpointer backend;
 	gpointer window;
 };
