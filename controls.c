@@ -219,29 +219,29 @@ read_brightness(const Config *config, int request, int restore)
 }
 
 static ControlReading
-read_volume(const Config *config, int request)
+read_volume(const Config *config, enum Control kind, int request)
 {
 	ControlReading data = {0};
-	char *sink = (char *)config->audio_sink;
+	char *node = kind == ControlInput ? "@DEFAULT_AUDIO_SOURCE@" : (char *)config->audio_sink;
 	if (request == ToggleControl) {
-		char *mute[] = {"wpctl", "set-mute", "--", sink, "toggle", NULL};
+		char *mute[] = {"wpctl", "set-mute", "--", node, "toggle", NULL};
 		data.failed = !run(mute, NULL, 0);
 	} else if (request >= 0) {
 		char level[16];
 		snprintf(level, sizeof level, "%d%%", request);
-		char *set[] = {"wpctl", "set-volume", "--limit", "1.0", "--", sink, level, NULL};
+		char *set[] = {"wpctl", "set-volume", "--limit", "1.0", "--", node, level, NULL};
 		data.failed = !run(set, NULL, 0);
 	}
 	char output[128];
-	char *get[] = {"wpctl", "get-volume", "--", sink, NULL};
+	char *get[] = {"wpctl", "get-volume", "--", node, NULL};
 	double volume;
 	if (run(get, output, sizeof output) && sscanf(output, "Volume: %lf", &volume) == 1
 	    && isfinite(volume) && volume >= 0) {
 		data.available = data.adjustable = 1;
 		data.level = (int)round(100 * fmin(volume, 1.0));
 		data.muted = strstr(output, "[MUTED]") != NULL;
-		if (data.muted && request > 0 && !data.failed) {
-			char *unmute[] = {"wpctl", "set-mute", "--", sink, "0", NULL};
+		if (kind == ControlVolume && data.muted && request > 0 && !data.failed) {
+			char *unmute[] = {"wpctl", "set-mute", "--", node, "0", NULL};
 			data.failed = !run(unmute, NULL, 0);
 			data.muted = data.failed;
 		}
@@ -292,10 +292,13 @@ start(Controls *controls, enum Control kind, const Config *config, int xfd, doub
 		signal(SIGCHLD, SIG_DFL);
 		close(xfd);
 		close(fds[0]);
-		ControlReading data = kind == ControlBattery ? read_battery(config, request)
-		                      : kind == ControlVolume ? read_volume(config, request)
-		                                              : read_brightness(config, request,
-		                                                  controls->reading[kind].brightness_restore);
+		ControlReading data;
+		if (kind == ControlBattery)
+			data = read_battery(config, request);
+		else if (kind == ControlBrightness)
+			data = read_brightness(config, request, controls->reading[kind].brightness_restore);
+		else
+			data = read_volume(config, kind, request);
 		ssize_t written;
 		do {
 			written = write(fds[1], &data, sizeof data);
@@ -353,7 +356,7 @@ controls_tick(Controls *controls, const Config *config, unsigned enabled, int xf
 			continue;
 		if (pending || tick >= job->due) {
 			job->due = tick + config->controls_interval / 1000.0;
-			if (i != ControlVolume && !pending) {
+			if (!pending && (i == ControlBattery || i == ControlBrightness)) {
 				ControlReading data = i == ControlBattery ? read_battery(config, ReadControl)
 				                      : read_brightness(config, ReadControl, old->brightness_restore);
 				data.failed = old->failed;
@@ -399,13 +402,18 @@ controls_set(Controls *controls, enum Control kind, int value)
 void
 controls_toggle(Controls *controls, enum Control kind)
 {
-	if ((kind == ControlVolume || kind == ControlBrightness) && controls->reading[kind].adjustable)
+	if (kind != ControlBattery && controls->reading[kind].adjustable)
 		controls->jobs[kind].toggle ^= 1;
 }
 
 int
 controls_step(const Config *config, enum Control kind)
 {
-	const int steps[] = {config->battery_step, config->volume_step, config->brightness_step};
+	const int steps[] = {
+		[ControlBattery] = config->battery_step,
+		[ControlVolume] = config->volume_step,
+		[ControlBrightness] = config->brightness_step,
+		[ControlInput] = config->volume_step,
+	};
 	return steps[kind];
 }

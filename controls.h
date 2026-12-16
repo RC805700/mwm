@@ -4,7 +4,7 @@
 #include "mwm_config.h"
 #include <sys/types.h>
 
-enum Control { ControlBattery, ControlVolume, ControlBrightness, ControlCount };
+enum Control { ControlBattery, ControlVolume, ControlBrightness, ControlInput, ControlCount };
 
 typedef struct {
 	int available, adjustable, level, minimum, limit, charging, muted, failed;

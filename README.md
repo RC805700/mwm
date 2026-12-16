@@ -102,7 +102,7 @@ and standard utilities including `awk`, `sha256sum`, and `mktemp`.
 | Displays applet | [Undocked](https://github.com/mattmezza/undocked) on the same X display. |
 | External display brightness | Optional `ddcutil` and a monitor with DDC/CI brightness control. The external sliders and Alt-scroll shortcut are available when `ddcutil` can communicate with a supported monitor. |
 | Timer alerts | `notify-send` (usually from libnotify) and a notification daemon such as nod, or your configured timer hook. |
-| Volume | `wpctl` from WirePlumber and a running PipeWire audio session. |
+| Audio output and input | `wpctl` from WirePlumber and a running PipeWire audio session. |
 | Brightness | A Linux backlight device. Changing brightness needs `brightnessctl` and permission to control the device. |
 | Battery and activity charts | Linux `/proc` and `/sys`. Battery and GPU readings depend on the counters exposed by your hardware and drivers. |
 | Bar and popup transparency and shadows | An X11 compositor such as picom. |
@@ -273,10 +273,14 @@ returns on a different connector. This state lasts through suspend and
   chart widths, history lengths, sample interval, and hover delay.
 - The power segment shows filled battery, volume, and brightness icons.
   Hover for the exact level, scroll to adjust, or click to open a slider.
-  Right-click volume to mute or unmute. Right-click brightness to switch between
-  0% and the previous level. The first restore uses 50% if there's no previous reading.
-  Volume uses WirePlumber's `wpctl`. Brightness uses `brightnessctl` on the
-  selected backlight. The battery icon shows actual charge, while its slider
+  The sound popup shows the output level with a speaker icon and the default
+  input level with a microphone icon. Scroll on the sound icon to adjust output
+  volume or right-click it to toggle output mute. Hold **Alt** for the same actions
+  on the default input. You can also scroll or right-click on either row in the
+  popup. Adjusting the input level preserves its mute state.
+  Right-click brightness to switch between 0% and the previous level. The first
+  restore uses 50% if there's no previous reading. Brightness uses `brightnessctl`
+  on the selected backlight. The battery icon shows actual charge, while its slider
   controls the charging limit on devices that allow the user to write it.
   The popup shows charging state and estimates time to charge or discharge when
   the battery driver provides enough data.

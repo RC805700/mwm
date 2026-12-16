@@ -39,7 +39,7 @@ enum ShellAction {
 	ActTimerCancel, ActTimerInPreset, ActTimerAtPreset, ActZonePrevious, ActZoneNext, ActChoose,
 	ActBattery, ActVolume, ActBrightness, ActMonthGrid, ActYearGrid, ActCalendarMonth,
 	ActCalendarYear, ActCalendarDay, ActTimerToggle, ActPresetPrevious, ActPresetNext, ActCopyTime, ActTimerFoldOpen,
-	ActTimerMessage, ActPaletteInput, ActControlTrack
+	ActTimerMessage, ActPaletteInput, ActControlRow, ActControlTrack
 };
 
 typedef struct {
@@ -138,6 +138,11 @@ enum { CalendarDays, CalendarMonths, CalendarYears, CalendarYearPage = 12 };
 enum { TimerMessageSize = 256 };
 
 typedef struct {
+	cui_slider_state state;
+	int request;
+} ShellControlSlider;
+
+typedef struct {
 	ShellSurface surface;
 	Window win;
 	XIC ic;
@@ -153,8 +158,7 @@ typedef struct {
 	int nhits;
 	char input[128], timer_error[96], message[TimerMessageSize];
 	double opened;
-	cui_slider_state slider;
-	int control_request;
+	ShellControlSlider sliders[ControlCount];
 } ShellPanel;
 
 typedef struct {

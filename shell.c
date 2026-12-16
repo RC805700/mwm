@@ -605,13 +605,16 @@ static const char *control_outline[ControlCount] = {
 	[ControlBrightness] = "<circle cx='12' cy='12' r='5.1'/>"
 	                      "<path d='M12 2v2m0 16v2M2 12h2m16 0h2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4"
 	                      "m0-14.2-1.4 1.4M6.3 17.7l-1.4 1.4'/>",
+	[ControlInput] = "<rect x='9' y='2.5' width='6' height='12' rx='3'/>"
+	                 "<path d='M5.5 11v.5a6.5 6.5 0 0 0 13 0V11M12 18v3.5m-3.5 0h7'/>",
 };
 static const char *control_fill[ControlCount] = {
 	[ControlBattery] = "<rect x='8.4' y='6.3' width='7.2' height='13.9' rx='1.15' fill='#fff' stroke='none'/>",
 	[ControlVolume] = "<path d='M4 9h3l5-4v14l-5-4H4z' fill='#fff' stroke='none'/>",
 	[ControlBrightness] = "<circle cx='12' cy='12' r='4.8' fill='#fff' stroke='none'/>",
+	[ControlInput] = "<rect x='9' y='2.5' width='6' height='12' rx='3' fill='#fff' stroke='none'/>",
 };
-static const char *control_name[ControlCount] = {"Battery", "Volume", "Brightness"};
+static const char *control_name[ControlCount] = {"Battery", "Volume", "Brightness", "Input"};
 static void
 icon(Frame *f, int id, cui_rect rect, const char *paths, cui_color fg, cui_icon_state *state)
 {
@@ -1021,7 +1024,7 @@ static void
 level_icon(Frame *f, int id, cui_rect r, enum Control kind, const ControlReading *data,
            int value, cui_color fg, cui_color bg, cui_color accent)
 {
-	static const float floor[] = {20.2f, 19, 16.8f}, ceiling[] = {6.3f, 5, 7.2f};
+	static const float floor[] = {20.2f, 19, 16.8f, 14.5f}, ceiling[] = {6.3f, 5, 7.2f, 2.5f};
 	cui_color color = control_color(f->config, kind, value, accent);
 	int fill_value = data->available && !data->muted ? value : 0;
 	float scale = r.h / 24;
@@ -1828,11 +1831,12 @@ shell_panel_open(const ShellHost *host, const Config *config, ShellPanel *panel,
 	int available = kind == ActPalette ? y + h - py - 8
 	                : config->topbar ? y + h - py - 6 : py - y - 6;
 	int zone_rows = 0, clock_anchor = py, clock_limit = available - 2*pad;
-	int height = control >= 0 ? (control == ControlBattery ? 134 : 113)
+	int height = control >= 0 ? (control == ControlBattery ? 134 : control == ControlVolume ? 216 : 113)
 	             : kind == ActCalendar ? 364 : kind == ActPalette ? 420
 	             : clock_height(config, clock_limit, 0, 0, &zone_rows);
 	height = MIN(height, available - 2*pad);
-	if (height < (control >= 0 ? 100 : kind == ActClock ? ClockHeader+ClockFooter+ClockZone
+	int control_minimum = control == ControlVolume ? 200 : 100;
+	if (height < (control >= 0 ? control_minimum : kind == ActClock ? ClockHeader+ClockFooter+ClockZone
 	              : kind == ActCalendar ? 240 : 160))
 		return 0;
 	int px = kind == ActPalette ? x + (w - width)/2 - pad : anchor - width/2 - pad;
@@ -1861,8 +1865,10 @@ shell_panel_open(const ShellHost *host, const Config *config, ShellPanel *panel,
 	                      .height = height, .pad = pad, .year = local.tm_year+1900, .month = local.tm_mon,
 	                      .zone_rows = zone_rows, .clock_limit = clock_limit, .clock_anchor = clock_anchor,
 	                      .window_x = px, .window_y = py, .window_height = window_height, .clock_height = fixed_height,
-	                      .hover_x = -1, .hover_y = -1, .control_request = -1,
+	                      .hover_x = -1, .hover_y = -1,
 	                      .opened = shell_seconds()};
+	for (int i = 0; i < ControlCount; ++i)
+		panel->sliders[i].request = -1;
 	XSetWindowAttributes attrs = {
 		.override_redirect = True, .background_pixel = 0, .border_pixel = 0, .colormap = host->cmap,
 		.event_mask = ExposureMask | ButtonPressMask | ButtonReleaseMask | PointerMotionMask | KeyPressMask,
@@ -2245,56 +2251,60 @@ palette(Frame *f, const ShellPanel *p, const ShellEntry *entries, int count,
 static void
 request_control(void *user, const cui_component_slider_request *request)
 {
-	ShellPanel *panel = user;
+	ShellControlSlider *slider = user;
 	if (request->phase == CUI_SLIDER_COMMIT)
-		panel->control_request = (int)round(request->requested);
+		slider->request = (int)round(request->requested);
 }
 
 static void
-control_panel(Frame *f, ShellPanel *p, const Controls *controls, enum Control kind,
-              cui_color fg, cui_color bg, cui_color muted, cui_color accent)
+control_row(Frame *f, ShellPanel *p, const Controls *controls, enum Control kind, cui_rect row,
+            cui_color fg, cui_color bg, cui_color muted, cui_color accent)
 {
 	const ControlReading *data = &controls->reading[kind];
+	ShellControlSlider *slider = &p->sliders[kind];
+	int id = kind == ControlInput ? 150 : 110;
 	int battery = kind == ControlBattery;
 	int value = controls_value(controls, kind);
 	int floor = battery && data->limit < 0 ? 0 : data->minimum;
 	int adjustable = data->available && data->adjustable && floor < 100;
-	float x = p->pad, y = p->pad, w = p->width;
-	float track_y = y + MIN(52, p->height-53);
+	const char *name = kind == ControlVolume ? "Output" : control_name[kind];
+	float x = row.x, y = row.y, w = row.w;
+	float track_y = y + MIN(52, row.h-53);
 	cui_rect track = {x+17, track_y, w-34, 28};
 	int bounded = MAX(floor, MIN(100, value));
 	cui_theme theme = cui_theme_dark();
 	theme.radius = 4;
-	cui_begin_absolute_box(f->ui, 113, (cui_box){.width = track.w, .height = track.h}, track);
-	cui_slider_events(f->ui, 114, &theme, cui_string(battery ? "Charging limit" : control_name[kind]),
-	                  bounded, &p->slider,
+	cui_begin_absolute_box(f->ui, id+3, (cui_box){.width = track.w, .height = track.h}, track);
+	cui_slider_events(f->ui, id+4, &theme, cui_string(battery ? "Charging limit" : name),
+	                  bounded, &slider->state,
 	                  (cui_slider_options){.minimum = floor, .maximum = 100, .step = 1,
 	                                       .disabled = !adjustable},
 	                  (cui_slider_style_options){.width = track.w, .track_height = 7, .hit_height = track.h,
 	                                             .hide_label = true, .custom_colors = true,
 	                                             .track_color = alpha(fg, 36), .fill_color = accent},
-	                  (cui_component_slider_handler){request_control, p});
+	                  (cui_component_slider_handler){request_control, slider});
 	cui_end_box(f->ui);
-	int shown = p->slider.dragging ? (int)p->slider.preview : value;
+	int shown = slider->state.dragging ? (int)slider->state.preview : value;
+	hit(f, row, ActControlRow, kind);
 	if (adjustable) {
-		hit(f, track, ActControlTrack, 0);
+		hit(f, track, ActControlTrack, kind);
 		float xx = track.x + track.w * (MAX(floor, shown)-floor) / (100-floor);
-		box(f, 115, (cui_rect){xx-5, track.y+9, 10, 10}, 5, fg, bg, 1, 0);
+		box(f, id+5, (cui_rect){xx-5, track.y+9, 10, 10}, 5, fg, bg, 1, 0);
 	}
 	int level = battery ? data->level : shown;
-	level_icon(f, 130, (cui_rect){x+15, y+16, 22, 22}, kind, data, level, fg, bg, accent);
-	label(f, 111, (cui_rect){x+45, y+12, w-105, 30}, control_name[kind], fg, f->size, medium, CUI_ALIGN_START);
+	level_icon(f, id+20, (cui_rect){x+15, y+16, 22, 22}, kind, data, level, fg, bg, accent);
+	label(f, id+1, (cui_rect){x+45, y+12, w-105, 30}, name, fg, f->size, medium, CUI_ALIGN_START);
 	char text[18] = "–";
 	if (data->available)
 		snprintf(text, sizeof text, "%d%%", level);
-	label(f, 112, (cui_rect){x+w-76, y+12, 59, 30}, text,
+	label(f, id+2, (cui_rect){x+w-76, y+12, 59, 30}, text,
 	      data->available ? control_color(f->config, kind, level, accent) : muted,
 	      f->size, mono, CUI_ALIGN_END);
 	char status[80] = "";
 	if (data->failed)
-		snprintf(status, sizeof status, "Could not change %s", battery ? "charging limit" : control_name[kind]);
+		snprintf(status, sizeof status, "Could not change %s", battery ? "charging limit" : name);
 	else if (!data->available)
-		snprintf(status, sizeof status, "%s unavailable", control_name[kind]);
+		snprintf(status, sizeof status, "%s unavailable", name);
 	else if (battery) {
 		const char *state = !strcmp(data->detail, "Full") ? "Fully charged" : data->detail;
 		snprintf(status, sizeof status, "%s", *state ? state : "Charge level");
@@ -2311,12 +2321,12 @@ control_panel(Frame *f, ShellPanel *p, const Controls *controls, enum Control ki
 	}
 	else if (data->muted)
 		snprintf(status, sizeof status, "Muted");
-	label(f, 116, (cui_rect){x+17, track.y+track.h, w-34, 22}, status, muted,
+	label(f, id+6, (cui_rect){x+17, track.y+track.h, w-34, 22}, status, muted,
 	      MAX(11, f->size-4), regular, CUI_ALIGN_START);
-	if (battery && data->limit >= 0 && p->height >= 130) {
+	if (battery && data->limit >= 0 && row.h >= 130) {
 		char limit[40];
 		snprintf(limit, sizeof limit, "Charge limit %d%%", shown);
-		label(f, 117, (cui_rect){x+17, track.y+track.h+19, w-34, 21}, limit, muted,
+		label(f, id+7, (cui_rect){x+17, track.y+track.h+19, w-34, 21}, limit, muted,
 		      MAX(10, f->size-5), regular, CUI_ALIGN_START);
 	}
 }
@@ -2341,9 +2351,15 @@ shell_panel_draw(const ShellHost *host, const ShellFont *font, unsigned revision
 	struct tm local = {0};
 	localtime_r(&now, &local);
 	int control = shell_panel_control(p->kind);
-	if (control >= 0)
-		control_panel(&f, p, controls, control, fg, bg, muted, accent);
-	else if (p->kind == ActCalendar)
+	if (control == ControlVolume) {
+		cui_rect output = {body.x, body.y, body.w, floorf(body.h / 2)};
+		cui_rect input = {body.x, body.y+output.h, body.w, body.h-output.h};
+		control_row(&f, p, controls, ControlVolume, output, fg, bg, muted, accent);
+		box(&f, 145, (cui_rect){body.x+17, input.y, body.w-34, 1}, 0, outline, transparent, 0, 0);
+		control_row(&f, p, controls, ControlInput, input, fg, bg, muted, accent);
+	} else if (control >= 0) {
+		control_row(&f, p, controls, control, body, fg, bg, muted, accent);
+	} else if (p->kind == ActCalendar)
 		calendar(&f, p, &local, fg, muted, accent, ink, card);
 	else if (p->kind == ActClock)
 		world_clock(&f, p, timer, &local, now, tick, fg, muted, accent, ink, card, outline);

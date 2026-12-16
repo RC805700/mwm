@@ -2001,27 +2001,38 @@ adjust_system_interval(int faster)
 }
 
 static int
-bar_adjust(const Monitor *m, ShellHit hit, int x, int y, unsigned button, Time when)
+control_button(int control, unsigned button)
 {
-	int control = shell_panel_control(hit.action);
-	if (button == Button3 && hit.action == ActPalette && m->sel) {
-		copytitle(m->sel, when);
-		return 1;
-	}
-	if (button == Button3 && (hit.action == ActCalendar || hit.action == ActClock)) {
-		copydate(hit.action == ActClock, 0, when);
-		return 1;
-	}
-	if (button == Button3 && (control == ControlVolume || control == ControlBrightness)) {
+	if (button == Button3 && control >= 0 && control != ControlBattery) {
 		controls_toggle(&controls, control);
 		return 1;
 	}
-	if (button != Button4 && button != Button5)
-		return 0;
-	if (control >= 0) {
+	if ((button == Button4 || button == Button5) && control >= 0) {
 		adjust_control(control, button == Button4 ? 1 : -1);
 		return 1;
 	}
+	return 0;
+}
+
+static int
+bar_adjust(const Monitor *m, ShellHit hit, int x, int y, const XButtonEvent *event)
+{
+	unsigned button = event->button;
+	int control = shell_panel_control(hit.action);
+	if (control == ControlVolume && (event->state & Mod1Mask))
+		control = ControlInput;
+	if (button == Button3 && hit.action == ActPalette && m->sel) {
+		copytitle(m->sel, event->time);
+		return 1;
+	}
+	if (button == Button3 && (hit.action == ActCalendar || hit.action == ActClock)) {
+		copydate(hit.action == ActClock, 0, event->time);
+		return 1;
+	}
+	if (control_button(control, button))
+		return 1;
+	if (button != Button4 && button != Button5)
+		return 0;
 	int metric = shell_bar_metric(&m->bar, x, y);
 	if (metric >= UsageCpu && metric <= MetricDisk) {
 		adjust_system_interval(button == Button4);
@@ -2075,7 +2086,7 @@ buttonpress(XEvent *e)
 	if (m && ev->window == m->barwin && barvisible) {
 		ShellHit hit = shell_hit(m->bar.hits, m->bar.nhits, ev->x, ev->y);
 		selmon = m;
-		if (bar_adjust(m, hit, ev->x, ev->y, ev->button, ev->time))
+		if (bar_adjust(m, hit, ev->x, ev->y, ev))
 			return;
 		if ((ev->button == Button4 || ev->button == Button5) && hit.action == ActTag) {
 			viewtag(ev->button == Button4 ? "prev" : "next");
@@ -4992,7 +5003,8 @@ set_control(int kind, int value)
 {
 	controls_set(&controls, kind, value);
 	drawbars();
-	panel_dirty |= panel.win && shell_panel_control(panel.kind) == kind;
+	panel_dirty |= panel.win && (shell_panel_control(panel.kind) == kind ||
+	                            (panel.kind == ActVolume && kind == ControlInput));
 }
 
 static void
@@ -5038,6 +5050,8 @@ panel_key(XKeyEvent *event)
 	}
 	int control = shell_panel_control(panel.kind);
 	if (control >= 0) {
+		if (control == ControlVolume && (event->state & Mod1Mask))
+			control = ControlInput;
 		if (key == XK_Left || key == XK_Down || key == XK_KP_Left || key == XK_KP_Down)
 			adjust_control(control, -1);
 		if (key == XK_Right || key == XK_Up || key == XK_KP_Right || key == XK_KP_Up)
@@ -5135,19 +5149,21 @@ panel_event(XEvent *e)
 				continue;
 			int x = click->x_root - m->mx, y = click->y_root - m->by;
 			ShellHit hit = shell_hit(m->bar.hits, m->bar.nhits, x, y);
-			if (bar_adjust(m, hit, x, y, click->button, click->time))
+			if (bar_adjust(m, hit, x, y, click))
 				break;
 			if (click->button == Button1 && hit.action != was && panel_action(hit.action))
 				openpanel(m, hit.action, m->mx + hit.rect.x + hit.rect.w / 2, click->time);
 		}
 		return;
 	}
-	if (click->button == Button3 && (control == ControlVolume || control == ControlBrightness)) {
-		controls_toggle(&controls, control);
+	ShellHit hit = shell_hit(panel.hits, panel.nhits, click->x, click->y);
+	if (control == ControlVolume &&
+	    ((click->state & Mod1Mask) ||
+	     ((hit.action == ActControlRow || hit.action == ActControlTrack) && hit.value == ControlInput)))
+		control = ControlInput;
+	if (control_button(control, click->button))
 		return;
-	}
 	if (click->button == Button3) {
-		ShellHit hit = shell_hit(panel.hits, panel.nhits, click->x, click->y);
 		if (hit.action == ActCalendarDay || hit.action == ActToday || hit.action == ActCopyTime)
 			copydate(hit.action == ActCopyTime, hit.action == ActCalendarDay ? hit.value : 0, click->time);
 		return;
@@ -5159,8 +5175,6 @@ panel_event(XEvent *e)
 		return;
 	}
 	if (click->button == Button4 || click->button == Button5) {
-		if (control >= 0)
-			adjust_control(control, click->button == Button4 ? 1 : -1);
 		if (panel.kind == ActCalendar)
 			panel_activate(click->button == Button4 ? ActPast : ActFuture, 0);
 		if (panel.kind == ActClock)
@@ -5173,7 +5187,6 @@ panel_event(XEvent *e)
 			panel_dirty = 1;
 			return;
 		}
-		ShellHit hit = shell_hit(panel.hits, panel.nhits, click->x, click->y);
 		panel_activate(hit.action, hit.value);
 	}
 }
@@ -5386,10 +5399,12 @@ ui_tick(void)
 	if (can_animate)
 		animate_bar(tick);
 	int controls_changed = 0;
-	unsigned enabled = (items >> BarBattery) & ((1u << ControlCount) - 1);
+	unsigned enabled = (items >> BarBattery) & ((1u << (ControlBrightness + 1)) - 1);
 	int control = shell_panel_control(panel.kind);
 	if (panel.win && control >= 0)
 		enabled |= 1u << control;
+	if (enabled & (1u << ControlVolume))
+		enabled |= 1u << ControlInput;
 	int controls_timeout = controls_tick(&controls, &settings, enabled, ConnectionNumber(dpy), tick, &controls_changed);
 	if (controls_changed) {
 		drawbars();
@@ -5423,18 +5438,19 @@ ui_tick(void)
 		                 &timer, &controls, entries, count, now, tick);
 		enum ShellAction action = shell_hit(panel.hits, panel.nhits, panel.hover_x, panel.hover_y).action;
 		int style = action == ActTimerInput || action == ActTimerMessage || action == ActPaletteInput
-		          ? CurText : action == ActNone ? CurNormal : CurHand;
+		          ? CurText : action == ActNone || action == ActControlRow ? CurNormal : CurHand;
 		if (style != panel.pointer) {
 			XChangeActivePointerGrab(dpy, ButtonPressMask | ButtonReleaseMask | PointerMotionMask,
 			                         cursor[style], CurrentTime);
 			panel.pointer = style;
 		}
 		panel_dirty = 0;
-		if (control >= 0 && panel.control_request >= 0) {
-			set_control(control, panel.control_request);
-			panel.control_request = -1;
-			controls_timeout = 1;
-		}
+		for (int i = 0; i < ControlCount; ++i)
+			if (panel.sliders[i].request >= 0) {
+				set_control(i, panel.sliders[i].request);
+				panel.sliders[i].request = -1;
+				controls_timeout = 1;
+			}
 	}
 	if (can_animate)
 		frame = tick + 0.016;
