@@ -12,7 +12,7 @@ CUI_LIBS = $(CUI_BUILD)/libcui_software.a $(CUI_BUILD)/libcui_text.a \
 
 SRC = mwm.c mwm_config.c shell.c controls.c activity.c util.c
 OBJ = $(SRC:.c=.o)
-TRAY_OBJ = tray.o tray_ui.o tray_bus.o tray_wifi.o tray_secrets.o tray_bluetooth.o tray_nod.o tray_displays.o
+TRAY_OBJ = tray.o tray_ui.o tray_bus.o tray_wifi.o tray_secrets.o tray_bluetooth.o tray_nod.o tray_displays.o tray_brightness.o
 
 all: mwm mwmc mwm-tray
 
@@ -47,6 +47,7 @@ $(TRAY_OBJ): %.o: %.c $(CUI_READY) shell.h mwm_config.h tray.h config.mk
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(TRAY_CFLAGS) -c $<
 
 tray.o tray_ui.o: tray_window.h
+tray.o tray_ui.o tray_brightness.o: tray_brightness.h controls.h
 tray_wifi.o tray_secrets.o: tray_wifi.h
 
 mwm-tray: $(TRAY_OBJ) shell.o mwm_config.o controls.o activity.o $(CUI_READY)

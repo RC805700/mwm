@@ -1,10 +1,12 @@
 #include "tray_window.h"
+#include "tray_brightness.h"
 #include "tray_wifi.h"
 
 #include <X11/Xatom.h>
 #include <X11/Xutil.h>
 #include <X11/cursorfont.h>
 #include <X11/keysym.h>
+#include <X11/extensions/Xrandr.h>
 #include <X11/extensions/shape.h>
 #include <X11/extensions/Xrender.h>
 #ifdef XINERAMA
@@ -14,6 +16,7 @@
 
 #include <fcntl.h>
 #include <locale.h>
+#include <math.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,6 +25,8 @@
 static void close_panel(Tray *, gboolean);
 static gboolean window_events(gint, GIOCondition, gpointer);
 static void dock(Tray *);
+
+#define PanelPointerEvents (ButtonPressMask | ButtonReleaseMask | PointerMotionMask)
 
 static const struct {
 	const char *command, *title, *instance, *icon_class, *panel_title;
@@ -101,6 +106,8 @@ read_config(Tray *tray)
 	shell_surface_free(&win->host, &win->panel_surface);
 	shell_font_free(&win->font);
 	gboolean command_changed = strcmp(tray->config.undocked_command, next.undocked_command) != 0;
+	gboolean backlight_changed = strcmp(tray->config.backlight_device, next.backlight_device) ||
+	                             tray->config.brightness_min != next.brightness_min;
 	tray->config = next;
 	win->font = font;
 	++win->revision;
@@ -109,8 +116,10 @@ read_config(Tray *tray)
 		wifi_configure(tray);
 	else if (tray->kind == TrayBluetooth)
 		bluetooth_configure(tray);
-	else if (tray->kind == TrayDisplays)
+	else if (tray->kind == TrayDisplays) {
 		displays_configure(tray, command_changed);
+		brightness_configure(tray, backlight_changed);
+	}
 	tray_changed(tray);
 	return TRUE;
 }
@@ -136,11 +145,50 @@ make_icon(Tray *tray)
 }
 
 static void
+brightness_grab(TrayWindow *w, gboolean enable)
+{
+	if (w->brightness_grabbed == enable)
+		return;
+	unsigned locks[] = {0, LockMask, w->numlock, LockMask | w->numlock};
+	for (guint i = 0; i < G_N_ELEMENTS(locks); ++i) {
+		for (int button = Button4; button <= Button5; ++button) {
+			if (enable)
+				XGrabButton(w->host.dpy, button, Mod1Mask | locks[i], w->host.root, False,
+				            ButtonPressMask, GrabModeAsync, GrabModeAsync, None, None);
+			else
+				XUngrabButton(w->host.dpy, button, Mod1Mask | locks[i], w->host.root);
+		}
+	}
+	w->brightness_grabbed = enable;
+}
+
+static void
+brightness_keymap(Tray *tray)
+{
+	TrayWindow *w = tray->window;
+	Display *dpy = w->host.dpy;
+	brightness_grab(w, FALSE);
+	w->numlock = 0;
+	KeyCode numlock = XKeysymToKeycode(dpy, XK_Num_Lock);
+	XModifierKeymap *map = XGetModifierMapping(dpy);
+	if (map) {
+		for (int i = 0; numlock && i < 8*map->max_keypermod; ++i)
+			if (map->modifiermap[i] == numlock)
+				w->numlock |= 1u << (i/map->max_keypermod);
+		XFreeModifiermap(map);
+	}
+	brightness_grab(w, brightness_external(tray));
+}
+
+static void
 sync_display_icon(Tray *tray)
 {
 	TrayWindow *w = tray->window;
 	int visibility = tray->config.display_visibility;
-	gboolean visible = visibility == DisplaysAlways || (visibility == DisplaysExternal && tray->display_external);
+	gboolean external = brightness_external(tray);
+	brightness_grab(w, external);
+	gboolean visible = visibility == DisplaysAlways ||
+	                   (visibility == DisplaysExternal && (tray->display_external || external));
 	if (visible && !w->icon) {
 		make_icon(tray);
 		w->dock_sent = 0;
@@ -320,7 +368,7 @@ redraw(gpointer data)
 		const TrayHit *hit = tray_hit(w, w->hover_x, w->hover_y);
 		enum TrayCursor style = !hit ? TrayCursorNormal : hit->kind == HitField ? TrayCursorText : TrayCursorHand;
 		if (w->pointer != style) {
-			XChangeActivePointerGrab(w->host.dpy, ButtonPressMask | PointerMotionMask,
+			XChangeActivePointerGrab(w->host.dpy, PanelPointerEvents,
 			                         w->cursors[style], CurrentTime);
 			w->pointer = style;
 		}
@@ -377,14 +425,14 @@ tray_popup(Tray *tray)
 	size_panel(tray);
 	XSetWindowAttributes attrs = {
 		.override_redirect = True, .background_pixel = 0, .border_pixel = 0, .colormap = h->cmap,
-		.event_mask = ExposureMask | ButtonPressMask | PointerMotionMask | KeyPressMask,
+		.event_mask = ExposureMask | PanelPointerEvents | KeyPressMask,
 	};
 	v->panel = XCreateWindow(h->dpy, h->root, v->x, v->y+v->offset_y, v->width+2*v->pad, v->height+2*v->pad,
 	                         0, h->depth, InputOutput, h->visual,
 	                         CWOverrideRedirect | CWBackPixel | CWBorderPixel | CWColormap | CWEventMask, &attrs);
 	set_class(h->dpy, v->panel, "mwm-panel", applets[tray->kind].panel_title);
 	XMapRaised(h->dpy, v->panel);
-	int pointer = XGrabPointer(h->dpy, v->panel, False, ButtonPressMask | PointerMotionMask,
+	int pointer = XGrabPointer(h->dpy, v->panel, False, PanelPointerEvents,
 	                           GrabModeAsync, GrabModeAsync, None, v->cursors[v->pointer], CurrentTime);
 	int keyboard = XGrabKeyboard(h->dpy, v->panel, False, GrabModeAsync, GrabModeAsync, CurrentTime);
 	if (pointer != GrabSuccess || keyboard != GrabSuccess) {
@@ -407,8 +455,10 @@ tray_popup(Tray *tray)
 		v->scroll = 0;
 	if (tray->kind == TrayNotifications)
 		tray->unread = FALSE;
-	if (tray->kind == TrayDisplays)
+	if (tray->kind == TrayDisplays) {
 		displays_show(tray);
+		brightness_show(tray);
+	}
 	return TRUE;
 }
 
@@ -427,6 +477,7 @@ close_panel(Tray *tray, gboolean abort)
 	XUngrabKeyboard(w->host.dpy, CurrentTime);
 	shell_popup_dismiss(&w->host, &tray->config, &w->exit, w->panel, &w->panel_surface, w->direction);
 	w->panel = None;
+	g_clear_pointer(&w->brightness_drag, g_free);
 	w->paste_pending = FALSE;
 	if (abort && tray->answer)
 		tray->answer(tray, FALSE);
@@ -634,10 +685,29 @@ panel_key(Tray *tray, XKeyEvent *event)
 	           key == XK_Page_Up ? -w->visible_rows : key == XK_Page_Down ? w->visible_rows : 0;
 	if (step) {
 		w->selected = CLAMP(w->selected+step, -1, tray_row_count(tray)-1);
-		if (w->selected >= 0)
-			w->scroll = CLAMP(w->scroll, MAX(0, w->selected-w->visible_rows+1), w->selected);
+		if (w->selected >= 0) {
+			int index = w->selected + (tray->kind == TrayDisplays ? brightness_count(tray) : 0);
+			w->scroll = CLAMP(w->scroll, MAX(0, index-w->visible_rows+1), index);
+		}
 		tray_changed(tray);
 	}
+}
+
+static void
+brightness_drag(TrayWindow *w, int x)
+{
+	float fraction = CLAMP((x-w->brightness_track.x) / w->brightness_track.w, 0.0f, 1.0f);
+	w->brightness_preview = w->brightness_min + lroundf(fraction * (100-w->brightness_min));
+}
+
+static gboolean
+brightness_wheel(Tray *tray, const XButtonEvent *event)
+{
+	TrayWindow *w = tray->window;
+	unsigned modifiers = ShiftMask | ControlMask | Mod1Mask | Mod2Mask | Mod3Mask | Mod4Mask | Mod5Mask;
+	return tray->kind == TrayDisplays && (event->button == Button4 || event->button == Button5) &&
+	       (event->state & modifiers & ~w->numlock) == Mod1Mask &&
+	       brightness_adjust_external(tray, event->button == Button4 ? 1 : -1);
 }
 
 static void
@@ -661,6 +731,8 @@ panel_click(Tray *tray, XButtonEvent *event)
 		return;
 	}
 	if (event->button == Button4 || event->button == Button5) {
+		if (w->brightness_drag)
+			return;
 		int delta = event->button == Button4 ? -1 : 1;
 		if (tray->answer)
 			w->field_scroll += delta;
@@ -695,6 +767,13 @@ panel_click(Tray *tray, XButtonEvent *event)
 		case HitClear: tray_action(tray, TrayClear, NULL); break;
 		case HitBack: g_clear_pointer(&w->expanded, g_free); break;
 		case HitDisplayAction: tray_action(tray, hit.value, NULL); break;
+		case HitBrightness:
+			g_free(w->brightness_drag);
+			w->brightness_drag = g_strdup(hit.row);
+			w->brightness_min = hit.value;
+			w->brightness_track = hit.rect;
+			brightness_drag(w, x);
+			break;
 		}
 		tray_changed(tray);
 	}
@@ -742,7 +821,15 @@ window_events(gint fd, GIOCondition condition, gpointer data)
 		if (XFilterEvent(&event, None))
 			continue;
 		Window window = event.xany.window;
-		if (event.type == ClientMessage && event.xclient.message_type == v->manager_atom &&
+		if (event.type == ButtonPress && brightness_wheel(tray, &event.xbutton)) {
+			continue;
+		} else if (tray->kind == TrayDisplays && event.type == MappingNotify) {
+			XRefreshKeyboardMapping(&event.xmapping);
+			brightness_keymap(tray);
+		} else if (v->randr_event >= 0 && event.type == v->randr_event + RRNotify &&
+		           ((XRRNotifyEvent *)&event)->subtype == RRNotify_OutputChange) {
+			brightness_rescan(tray);
+		} else if (event.type == ClientMessage && event.xclient.message_type == v->manager_atom &&
 		    (Atom)event.xclient.data.l[1] == v->tray_selection) {
 			dock(tray);
 		} else if (event.type == DestroyNotify &&
@@ -777,11 +864,19 @@ window_events(gint fd, GIOCondition condition, gpointer data)
 		} else if (v->panel && window == v->panel) {
 			if (event.type == ButtonPress)
 				panel_click(tray, &event.xbutton);
+			if (event.type == ButtonRelease && event.xbutton.button == Button1 && v->brightness_drag) {
+				brightness_drag(v, event.xbutton.x);
+				brightness_set(tray, v->brightness_drag, v->brightness_preview);
+				g_clear_pointer(&v->brightness_drag, g_free);
+				tray_changed(tray);
+			}
 			if (event.type == KeyPress)
 				panel_key(tray, &event.xkey);
 			if (event.type == MotionNotify) {
 				v->hover_x = event.xmotion.x;
 				v->hover_y = event.xmotion.y;
+				if (v->brightness_drag)
+					brightness_drag(v, v->hover_x);
 				tray_changed(tray);
 			}
 			if (event.type == SelectionNotify)
@@ -799,8 +894,10 @@ housekeeping(gpointer data)
 	Tray *tray = data;
 	TrayWindow *v = tray->window;
 	dock(tray);
-	if (tray->kind == TrayDisplays)
+	if (tray->kind == TrayDisplays) {
 		displays_tick(tray);
+		brightness_tick(tray);
+	}
 	int composited = shell_composited(&v->host);
 	if (v->host.composited != composited) {
 		v->host.composited = composited;
@@ -919,6 +1016,17 @@ main(int argc, char **argv)
 	tray_model(&tray, "Connecting…", kind == TrayNotifications ? "Waiting for nod" :
 	           kind == TrayDisplays ? "" : "Waiting for the system service");
 	tray_bus_start(&tray);
+	win.randr_event = -1;
+	if (kind == TrayDisplays) {
+		int error, major, minor;
+		if (XRRQueryExtension(dpy, &win.randr_event, &error) && XRRQueryVersion(dpy, &major, &minor) &&
+		    (major > 1 || (major == 1 && minor >= 2)))
+			XRRSelectInput(dpy, h->root, RROutputChangeNotifyMask);
+		else
+			win.randr_event = -1;
+		brightness_start(&tray, ConnectionNumber(dpy));
+		brightness_keymap(&tray);
+	}
 	win.loop = g_main_loop_new(NULL, FALSE);
 	g_unix_fd_add(ConnectionNumber(dpy), G_IO_IN | G_IO_HUP | G_IO_ERR, window_events, &tray);
 	g_unix_signal_add(SIGINT, stop, &tray);
@@ -927,8 +1035,10 @@ main(int argc, char **argv)
 	g_timeout_add_seconds(1, housekeeping, &tray);
 	dock(&tray);
 	g_main_loop_run(win.loop);
-	if (kind == TrayDisplays)
+	if (kind == TrayDisplays) {
 		displays_stop(&tray);
+		brightness_stop(&tray);
+	}
 	close_panel(&tray, TRUE);
 	shell_popup_exit_reset(h, &win.exit);
 	shell_surface_free(h, &win.icon_surface);

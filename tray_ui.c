@@ -1,4 +1,5 @@
 #include "tray_window.h"
+#include "tray_brightness.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -197,7 +198,9 @@ tray_ui_height(Tray *tray, int available)
 	}
 	if (tray->kind == TrayDisplays) {
 		int chrome = DisplayHeader + DisplayFooter + (display_toolbar(tray) ? DisplayToolbar : 0);
-		int content = tray->display_remaining || !tray->available ? 0 : MAX(1, tray_row_count(tray));
+		int content = brightness_count(tray);
+		if (tray->available && !tray->display_remaining)
+			content += MAX(1, tray_row_count(tray));
 		win->visible_rows = MIN(MIN(MAX(0, (available-chrome)/RowSpacing), tray->config.applet_rows), content);
 		return MIN(available, chrome + win->visible_rows * RowSpacing);
 	}
@@ -345,6 +348,31 @@ list_panel(Tray *tray, Drawing *d, int x, int y, int w)
 }
 
 static void
+brightness_slider(Drawing *d, int id, const BrightnessRow *row, cui_rect r)
+{
+	cui_rect track = {r.x+5, r.y+21, MAX(1, r.w-10), 21};
+	gboolean dragging = !g_strcmp0(d->win->brightness_drag, row->id);
+	int value = dragging ? d->win->brightness_preview : row->value;
+	float fraction = CLAMP((float)(value-row->minimum) / MAX(1, 100-row->minimum), 0.0f, 1.0f);
+	char percent[8];
+	snprintf(percent, sizeof percent, "%d%%", CLAMP(value, 0, 100));
+	text_at(d, id, (cui_rect){r.x, r.y, r.w-52, 23}, row->label, d->fg,
+	        d->size-3, medium, CUI_ALIGN_START);
+	text_at(d, id+1, (cui_rect){r.x+r.w-48, r.y, 48, 23}, percent,
+	        d->muted, d->size-4, mono, CUI_ALIGN_END);
+	cui_rect line = {track.x, track.y+8, track.w, 5};
+	box(d->ui, id+2, line, 2.5f, d->line, transparent, 0);
+	if (fraction > 0)
+		box(d->ui, id+3, (cui_rect){line.x, line.y, line.w*fraction, line.h}, 2.5f,
+		    row->adjustable ? d->accent : d->muted, transparent, 0);
+	if (row->adjustable) {
+		box(d->ui, id+4, (cui_rect){line.x+line.w*fraction-5, line.y-2.5f, 10, 10},
+		    5, d->fg, d->bg, 1);
+		hit(d, track, HitBrightness, row->minimum, row->id);
+	}
+}
+
+static void
 displays_panel(Tray *tray, Drawing *d, int x, int y, int w)
 {
 	TrayWindow *v = d->win;
@@ -371,18 +399,25 @@ displays_panel(Tray *tray, Drawing *d, int x, int y, int w)
 	}
 	if (display_toolbar(tray))
 		y += DisplayToolbar;
-	int total = tray_row_count(tray);
+	int brightness = brightness_count(tray);
+	int presets = tray->available && !tray->display_remaining ? MAX(1, tray_row_count(tray)) : 0;
+	int total = brightness + presets;
 	v->scroll = CLAMP(v->scroll, 0, MAX(0, total-v->visible_rows));
-	if (!tray->display_remaining) {
-		for (int i = 0; i < v->visible_rows; ++i) {
-			int index = v->scroll+i;
-			TrayEntry *row = tray_row(tray, index);
+	for (int i = 0; i < v->visible_rows; ++i) {
+		int index = v->scroll+i;
+		int id = 640+i*8;
+		cui_rect rect = {x, y+i*RowSpacing, w, 39};
+		BrightnessRow slider;
+		if (brightness_row(tray, index, &slider)) {
+			brightness_slider(d, id, &slider, rect);
+		} else {
+			TrayEntry *row = tray_row(tray, index-brightness);
 			if (row)
-				list_row(d, row, 640+i*8, index, (cui_rect){x, y+i*RowSpacing, w, 39}, ready);
+				list_row(d, row, id, index-brightness, rect, ready);
+			else
+				text_at(d, id, rect, "No presets for these displays", d->muted,
+				        d->size-3, regular, CUI_ALIGN_CENTER);
 		}
-		if (v->visible_rows && !total)
-			text_at(d, 608, (cui_rect){x, y, w, 38}, "No presets for these displays",
-			        d->muted, d->size-3, regular, CUI_ALIGN_CENTER);
 	}
 	char status[96] = "";
 	if (tray->display_remaining)

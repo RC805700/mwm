@@ -100,6 +100,7 @@ and standard utilities including `awk`, `sha256sum`, and `mktemp`.
 | Bluetooth applet | BlueZ (`bluetoothd`) on the system D-Bus and a Bluetooth adapter. |
 | Notifications applet | nod on the same X screen and session D-Bus. Recent history and native tray replacement require nod v0.2.0 or later. [nod releases](https://github.com/mattmezza/nod/releases) |
 | Displays applet | [Undocked](https://github.com/mattmezza/undocked) on the same X display. |
+| External display brightness | Optional `ddcutil` and a monitor with DDC/CI brightness control. The external sliders and Alt-scroll shortcut are available when `ddcutil` can communicate with a supported monitor. |
 | Timer alerts | `notify-send` (usually from libnotify) and a notification daemon such as nod, or your configured timer hook. |
 | Volume | `wpctl` from WirePlumber and a running PipeWire audio session. |
 | Brightness | A Linux backlight device. Changing brightness needs `brightnessctl` and permission to control the device. |
@@ -447,6 +448,14 @@ or apply a quick layout or a matching saved preset. After a layout change,
 choose **Keep layout** or **Revert** in the panel. Undocked restores the
 previous layout if its confirmation timer expires. **Open Undocked** opens the
 editor for arranging displays, changing modes and managing presets.
+
+The brightness sliders list the laptop display first, followed by connected
+external monitors with DDC/CI brightness control. External rows show the
+connector or bus and monitor model. With the Displays applet running, hold
+**Alt** and scroll up or down to adjust the first external monitor in the
+list, even when the panel is closed. Each notch uses `[controls]`
+`brightness_step`. The laptop slider uses `brightnessctl`. External sliders
+and the shortcut require `ddcutil` in `PATH` and access to the monitor.
 
 **Side by side** aligns the bottom edges, and **Stacked** aligns horizontal
 centers. With three displays, **Two above, one below** aligns the upper pair
