@@ -547,6 +547,27 @@ binary at mwm's original path in the same process. It restores the open
 windows, tags, layouts, focus, bar and tray visibility, and active timer
 within the existing X session. Popups close and reopen on demand.
 
+### DPI and 4K displays
+
+For 200% scaling, add `Xft.dpi: 192` to `~/.Xresources`. Use `144` for
+150% or `120` for 125%. Load the file and apply the setting to the running
+window manager and its tray applets.
+
+```sh
+xrdb -merge ~/.Xresources && mwmc reload
+```
+
+mwm uses one DPI across the X screen. It checks `mwm.dpi` in Xresources,
+then `dpi` under `[theme]` in config.ini, then `Xft.dpi`. The fallback is
+96 DPI (100%). The mwm settings accept `auto` to follow `Xft.dpi` or a DPI
+from 48 to 384, including fractional values. Use `mwm.dpi` or `[theme] dpi`
+to change mwm independently of other X11 applications. Applications use
+their own toolkit and desktop settings.
+
+Configured sizes are in pixels at 96 DPI. The scale applies to fonts,
+icons, bar and popup geometry, and window borders and gaps, including gaps
+set with `mwmc gap`. Reload the DPI without restarting the session.
+
 ### Xresources
 
 Xresources have priority over the INI for colors, fonts, and bar geometry.

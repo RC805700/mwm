@@ -70,6 +70,9 @@ match_font(const char *name, int weight)
 		FcPatternDel(request, FC_WEIGHT);
 		FcPatternAddInteger(request, FC_WEIGHT, weight);
 	}
+	/* Resolve point sizes at the reference DPI before scaling the shell. */
+	FcPatternDel(request, FC_DPI);
+	FcPatternAddDouble(request, FC_DPI, DefaultDpi);
 	FcConfigSubstitute(NULL, request, FcMatchPattern);
 	FcDefaultSubstitute(request);
 	FcResult result;
@@ -136,10 +139,12 @@ shell_font(ShellFont *out, const Config *config, char error[CONFIG_ERROR])
 		snprintf(error, CONFIG_ERROR, "cannot load font %s", config->font);
 		return 0;
 	}
-	*out = (ShellFont){.font = font, .size = round(fmin(fmax(size, 9), 28)),
+	float scale = config_scale(config);
+	*out = (ShellFont){.font = font, .scale = scale,
+	                   .size = round(fmin(fmax(size, 9), 28)) * scale,
 	                   .medium = open_face(config->font, FC_WEIGHT_MEDIUM, NULL),
 	                   .mono = open_face(config->monofont, -1, NULL)};
-	out->bar_size = config->barfontsize ? config->barfontsize : out->size;
+	out->bar_size = config->barfontsize ? config->barfontsize * scale : out->size;
 	cui_font_set_style(font, medium, out->medium);
 	cui_font_set_style(font, mono, out->mono);
 	const char *faces[] = {"sans-serif:lang=ja", "sans-serif:lang=ar", "sans-serif:lang=hi",
@@ -177,6 +182,16 @@ shell_surface_free(const ShellHost *host, ShellSurface *surface)
 	if (surface->ui)
 		cui_destroy(surface->ui);
 	*surface = (ShellSurface){0};
+}
+
+void
+shell_bar_free(const ShellHost *host, ShellBar *bar)
+{
+	shell_surface_free(host, &bar->surface);
+	for (int i = 0; i < UsageCount; ++i) {
+		free(bar->usage_charts[i].pixels);
+		bar->usage_charts[i] = (cui_chart_state){0};
+	}
 }
 
 int
@@ -376,7 +391,7 @@ int
 shell_popup_padding(const ShellHost *host, const Config *config)
 {
 	return host->composited && config->shadows && config->shadow_opacity
-	       ? 4 * config->panel_shadow_blur : 0;
+	       ? config_px(config, 4 * config->panel_shadow_blur) : 0;
 }
 
 static int
@@ -391,7 +406,7 @@ shell_popup_entrance(const Config *c, double started, double now, int direction,
 	int duration = popup_duration(c, c->popup_enter);
 	double t = duration ? fmin(1, fmax(0, (now-started) * 1000 / duration)) : 1;
 	double remaining = 1-t;
-	*offset = -direction * (int)round(c->popup_distance * remaining * remaining * remaining);
+	*offset = -direction * (int)round(c->popup_distance * config_scale(c) * remaining * remaining * remaining);
 	return t < 1;
 }
 
@@ -421,7 +436,8 @@ shell_popup_dismiss(const ShellHost *host, const Config *c, ShellPopupExit *exit
 	}
 	XShapeCombineRectangles(dpy, win, ShapeInput, 0, 0, NULL, 0, ShapeSet, Unsorted);
 	*exit = (ShellPopupExit){.surface = *surface, .win = win, .x = attrs.x, .y = attrs.y,
-	                        .distance = direction * c->popup_distance, .duration = duration, .started = shell_seconds()};
+	                        .distance = direction * config_px(c, c->popup_distance),
+	                        .duration = duration, .started = shell_seconds()};
 	*surface = (ShellSurface){0};
 }
 
@@ -445,7 +461,7 @@ shell_popup_exit_tick(const ShellHost *host, ShellPopupExit *exit, double now)
 int
 shell_bar_inset(const Config *config)
 {
-	return config->shadows && config->shadow_opacity ? 3 * config->bar_shadow_blur + 1 : 0;
+	return config->shadows && config->shadow_opacity ? config_px(config, 3 * config->bar_shadow_blur + 1) : 0;
 }
 
 static cui_color
@@ -467,17 +483,19 @@ box(Frame *f, int id, cui_rect r, float radius, cui_color bg, cui_color border,
 {
 	if (r.w <= 0 || r.h <= 0)
 		return;
+	float scale = config_scale(f->config);
 	cui_begin_absolute_box(f->ui, (cui_id)id, (cui_box){
 		.width = r.w, .height = r.h, .radius = radius, .background = bg,
-		.border = border, .border_width = stroke,
+		.border = border, .border_width = stroke * scale,
 	}, r);
 	if (f->composite && f->config->shadows && f->config->shadow_opacity && depth && bg.a) {
 		float blur = depth == 2 ? f->config->panel_shadow_blur : f->config->bar_shadow_blur;
+		blur *= scale;
 		int opacity = f->config->shadow_opacity;
 		cui_box_shadow shadows[] = {
 			{.layer = {.offset_y = blur * 0.7f, .sigma = blur,
 			           .color = {0, 0, 0, opacity * 3 / 4}}},
-			{.layer = {.offset_y = 1, .sigma = blur * 0.4f,
+			{.layer = {.offset_y = scale, .sigma = blur * 0.4f,
 			           .color = {0, 0, 0, opacity / 2}}},
 		};
 		cui_corner_radii corners = {radius, radius, radius, radius};
@@ -495,7 +513,7 @@ shell_popup_background(cui_context *ui, const ShellHost *host, const Config *c,
 	cui_color bg = alpha(c->palette[SchemeStatus][ColBg], 255);
 	cui_color outline = blend(bg, fg, 0.19f);
 	int a = host->composited ? c->panel_opacity * opacity : 255;
-	box(&f, 100, body, c->panelradius, alpha(bg, a), outline, 1, 2);
+	box(&f, 100, body, config_px(c, c->panelradius), alpha(bg, a), outline, 1, 2);
 }
 
 static float
@@ -553,7 +571,7 @@ shell_text(cui_context *ui, const ShellFont *font, int id, cui_rect r, const cha
 	cui_begin_absolute_box(ui, (cui_id)id, (cui_box){
 		.width = r.w, .height = r.h, .align_x = align, .align_y = CUI_ALIGN_CENTER,
 	}, r);
-	cui_text_line(ui, cui_string(text), size, color, ceilf(size + 4), style);
+	cui_text_line(ui, cui_string(text), size, color, ceilf(size + 4*font->scale), style);
 	cui_end_box(ui);
 }
 
@@ -659,7 +677,7 @@ shell_icons_free(void)
 }
 
 static void
-glyph(Frame *f, int id, float x, float y, int size, enum ShellAction kind, cui_color color)
+glyph(Frame *f, int id, float x, float y, float size, enum ShellAction kind, cui_color color)
 {
 	icon(f, id, (cui_rect){x, y, size, size}, icons[kind], color, &icon_states[kind]);
 }
@@ -700,20 +718,21 @@ hit(Frame *f, cui_rect r, enum ShellAction action, time_t value)
 
 static void
 button(Frame *f, int id, cui_rect r, const char *text, enum ShellAction action,
-       cui_color bg, cui_color fg, int icon_size)
+       cui_color bg, cui_color fg, float icon_size)
 {
+	const float scale = f->font->scale;
 	if (r.w <= 0 || r.h <= 0)
 		return;
 	if (inside(r, f->hover_x, f->hover_y))
 		bg = blend(bg, alpha(fg, MAX(bg.a, 90)), 0.14f * f->hover);
-	box(f, id, r, MIN(f->config->panelradius, 8), bg, transparent, 0, 0);
+	box(f, id, r, MIN(f->config->panelradius, 8) * scale, bg, transparent, 0, 0);
 	if (icon_size) {
 		enum ShellAction glyph_kind = action == ActZonePrevious ? ActPast
 		                              : action == ActZoneNext ? ActFuture : action;
 		glyph(f, id + 1, r.x + (r.w - icon_size) / 2, r.y + (r.h - icon_size) / 2,
 		      icon_size, glyph_kind, fg);
 	}
-	label(f, id + 2, (cui_rect){r.x + 2, r.y, r.w - 4, r.h}, text, fg,
+	label(f, id + 2, (cui_rect){r.x+2*scale, r.y, r.w-4*scale, r.h}, text, fg,
 	      f->size, regular, CUI_ALIGN_CENTER);
 	hit(f, r, action, 0);
 }
@@ -772,7 +791,7 @@ status_label(Frame *f, cui_rect r, const char *status, int id, cui_color fg)
 		.width = r.w, .height = r.h, .align_y = CUI_ALIGN_CENTER,
 	}, r);
 	cui_text_paragraph_colored(f->ui, cui_string(clipped), f->size, fg,
-	                          ceilf(f->size + 4), mono, false, colors, n);
+	                          ceilf(f->size + 4*f->font->scale), mono, false, colors, n);
 	cui_end_box(f->ui);
 }
 
@@ -789,34 +808,35 @@ static void
 bar_clock(Frame *f, cui_rect r, const char *text, enum ShellAction action, int id,
           cui_color bg, cui_color fg, cui_color accent, int with_icon, double progress, int separator)
 {
-	if (r.w < 12)
+	const float scale = f->font->scale;
+	if (r.w < 12*scale)
 		return;
 	if (inside(r, f->hover_x, f->hover_y))
-		box(f, id, r, MIN(f->config->segradius, 7), blend(bg, fg, 0.12f * f->hover), transparent, 0, 0);
+		box(f, id, r, MIN(f->config->segradius, 7) * scale, blend(bg, fg, 0.12f * f->hover), transparent, 0, 0);
 	if (with_icon) {
-		float xx = r.x + 7, yy = r.y + (r.h - 18) / 2;
+		float xx = r.x + 7*scale, yy = r.y + (r.h - 18*scale) / 2;
 		if (progress < 0) {
-			glyph(f, id + 1, xx, yy, 18, action, accent);
+			glyph(f, id + 1, xx, yy, 18*scale, action, accent);
 		} else {
-			cui_rect circle = {xx+2, yy+2, 14, 14};
-			box(f, 116, circle, 7, blend(bg, accent, 0.18f), accent, 1, 0);
-			float fill = roundf(14 * progress);
+			cui_rect circle = {xx+2*scale, yy+2*scale, 14*scale, 14*scale};
+			box(f, 116, circle, 7*scale, blend(bg, accent, 0.18f), accent, 1, 0);
+			float fill = roundf(circle.h * progress);
 			if (fill > 0) {
-				cui_rect window = {circle.x, circle.y+14-fill, circle.w, fill};
-				cui_begin_absolute_box(f->ui, 117, (cui_box){.width = 14, .height = fill, .clip = true}, window);
-				box(f, 118, (cui_rect){0, fill-14, 14, 14}, 7, accent, transparent, 0, 0);
+				cui_rect window = {circle.x, circle.y+circle.h-fill, circle.w, fill};
+				cui_begin_absolute_box(f->ui, 117, (cui_box){.width = circle.w, .height = fill, .clip = true}, window);
+				box(f, 118, (cui_rect){0, fill-circle.h, circle.w, circle.h}, 7*scale, accent, transparent, 0, 0);
 				cui_end_box(f->ui);
 			}
 		}
 	}
-	int pad = with_icon ? 31 : 3;
-	cui_rect content = {r.x + pad, r.y, r.w - pad - 3, r.h};
+	float pad = (with_icon ? 31 : 3) * scale;
+	cui_rect content = {r.x + pad, r.y, r.w - pad - 3*scale, r.h};
 	if (action == ActClock && text[0] && content.w >= textwidth(f, text, f->size, mono)) {
 		cui_text_color_span blank = {2, 3, transparent};
 		cui_begin_absolute_box(f->ui, id + 2, (cui_box){
 			.width = content.w, .height = content.h, .align_y = CUI_ALIGN_CENTER,
 		}, content);
-		cui_text_paragraph_colored_aligned(f->ui, cui_string(text), f->size, fg, ceilf(f->size + 4),
+		cui_text_paragraph_colored_aligned(f->ui, cui_string(text), f->size, fg, ceilf(f->size + 4*scale),
 		                                  mono, false, separator ? NULL : &blank, !separator,
 		                                  CUI_TEXT_ALIGN_CENTER);
 		cui_end_box(f->ui);
@@ -827,9 +847,9 @@ bar_clock(Frame *f, cui_rect r, const char *text, enum ShellAction action, int i
 }
 
 static float
-bar_clock_size(float size)
+bar_clock_size(float size, float scale)
 {
-	return roundf(size * 0.875f);
+	return roundf(size * 0.875f / scale) * scale;
 }
 
 float
@@ -856,7 +876,8 @@ clip(Frame *f, int id, cui_rect r)
 static int
 tag_width(const Frame *f, const ShellTag *tag)
 {
-	return MIN(140, MAX(32, textwidth(f, tag->label, f->size, mono) + 2*f->config->barpadx));
+	const float scale = f->font->scale;
+	return MIN(140*scale, MAX(32*scale, textwidth(f, tag->label, f->size, mono) + 2*f->config->barpadx*scale));
 }
 
 enum { LayoutButtonWidth = 34 };
@@ -874,6 +895,7 @@ static void
 bar_tags(Frame *f, ShellBar *bar, cui_rect area, const ShellBarModel *m,
          double tick, int duration)
 {
+	const float scale = f->font->scale;
 	const Config *c = f->config;
 	int width = area.w, y = area.y, height = area.h;
 	float size = f->size;
@@ -887,7 +909,7 @@ bar_tags(Frame *f, ShellBar *bar, cui_rect area, const ShellBarModel *m,
 			if ((tag->id == m->tag) != (pass == 0))
 				continue;
 			int allocated = MIN(tag_width(f, tag), width - leftw);
-			if (allocated >= 21) {
+			if (allocated >= 21*scale) {
 				tagw[i] = allocated;
 				leftw += allocated;
 			}
@@ -900,7 +922,7 @@ bar_tags(Frame *f, ShellBar *bar, cui_rect area, const ShellBarModel *m,
 			if (!tagw[i])
 				continue;
 			if (m->tags[i].id == m->tag)
-				selected = (cui_rect){x - left.x, y+4, tagw[i], height-8};
+				selected = (cui_rect){x - left.x, y+4*scale, tagw[i], height-8*scale};
 			x += tagw[i];
 		}
 		if (selected.w > 0) {
@@ -921,7 +943,7 @@ bar_tags(Frame *f, ShellBar *bar, cui_rect area, const ShellBarModel *m,
 			bar->tag = m->tag;
 			float sx = left.x + fmaxf(bar->selected_x, 0);
 			float sw = fminf(bar->selected_w, left.x + left.w - sx);
-			box(f, 21, (cui_rect){sx, selected.y, sw, selected.h}, c->tagradius,
+			box(f, 21, (cui_rect){sx, selected.y, sw, selected.h}, c->tagradius * scale,
 			    surface_color(f, SchemeSel), transparent, 0, 0);
 		} else {
 			bar->selected_w = 0;
@@ -931,16 +953,16 @@ bar_tags(Frame *f, ShellBar *bar, cui_rect area, const ShellBarModel *m,
 			const ShellTag *tag = &m->tags[i];
 			if (!tagw[i])
 				continue;
-			cui_rect r = {x, y+4, tagw[i], height-8};
+			cui_rect r = {x, y+4*scale, tagw[i], height-8*scale};
 			int current = tag->id == m->tag, id = 200 + tag->id * 3;
 			cui_color color = current ? c->palette[SchemeSel][ColFg] : norm;
 			if (!current && tag->urgent) {
-				box(f, id, r, c->tagradius, surface_color(f, SchemeUrg), transparent, 0, 0);
+				box(f, id, r, c->tagradius * scale, surface_color(f, SchemeUrg), transparent, 0, 0);
 				color = c->palette[SchemeUrg][ColFg];
 			} else if (!current && inside(r, f->hover_x, f->hover_y)) {
-				box(f, id, r, c->tagradius, blend(norm_bg, norm, 0.12f * f->hover), transparent, 0, 0);
+				box(f, id, r, c->tagradius * scale, blend(norm_bg, norm, 0.12f * f->hover), transparent, 0, 0);
 			}
-			label(f, id+1, (cui_rect){r.x+3, r.y, r.w-6, r.h}, tag->label, color,
+			label(f, id+1, (cui_rect){r.x+3*scale, r.y, r.w-6*scale, r.h}, tag->label, color,
 			      size, mono, CUI_ALIGN_CENTER);
 			hit(f, r, ActTag, tag->id);
 			x += tagw[i];
@@ -955,7 +977,7 @@ bar_layout(Frame *f, cui_rect r, int layout, cui_color accent)
 {
 	if (layout < 0 || layout >= COUNT(layout_icons))
 		return;
-	int size = MIN(22, (int)MIN(r.h, r.w));
+	int size = MIN(config_px(f->config, 22), (int)MIN(r.h, r.w));
 	cui_rect image = {r.x + ((int)r.w-size)/2, r.y + ((int)r.h-size)/2, size, size};
 	icon(f, 26, image, layout_icons[layout], accent, &layout_states[layout]);
 	hit(f, r, ActLayout, 0);
@@ -1044,47 +1066,58 @@ level_icon(Frame *f, int id, cui_rect r, enum Control kind, const ControlReading
 }
 
 static void
-bar_usage(Frame *f, ShellUsageChart *chart, const ShellUsage *usage, const Temperature *sensor,
+bar_usage(Frame *f, cui_chart_state *chart, const ShellUsage *usage, const Temperature *sensor,
           int kind, int history, cui_rect r, cui_color fg, cui_color accent)
 {
+	const float scale = f->font->scale;
 	int id = 60 + kind*8;
-	cui_rect symbol = {r.x, r.y + ((int)r.h-UsageIconSize)/2, UsageIconSize, UsageIconSize};
+	int icon_size = config_px(f->config, UsageIconSize), gap = config_px(f->config, SystemGap);
+	int minimum = config_px(f->config, UsageMinWidth);
+	cui_rect symbol = {r.x, r.y + ((int)r.h-icon_size)/2, icon_size, icon_size};
 	icon(f, id, symbol, usage_icons[kind], accent, &usage_states[kind]);
 
-	int left = r.x + UsageIconSize + SystemGap;
+	int left = r.x + icon_size + gap;
 	int width = (int)(r.x + r.w) - left;
 	char temperature[24];
 	int temperature_width = bar_temperature(f, sensor, temperature, sizeof temperature);
-	if (temperature_width && width >= UsageMinWidth + SystemGap + temperature_width) {
+	if (temperature_width && width >= minimum + gap + temperature_width) {
 		cui_rect value = {r.x+r.w-temperature_width, r.y, temperature_width, r.h};
 		label(f, id+1, value, temperature, temperature_color(f->config, kind, sensor->millidegrees, fg),
 		      f->size, mono, CUI_ALIGN_END);
-		width -= SystemGap + temperature_width;
+		width -= gap + temperature_width;
 	}
-	if (width < UsageMinWidth)
+	if (width < minimum)
 		return;
-	int height = MIN(USAGE_CHART_HEIGHT, (int)r.h - 8);
+	int height = MIN(config_px(f->config, USAGE_CHART_HEIGHT), (int)r.h - config_px(f->config, 8));
+	if (height < 1)
+		return;
 	int top = r.y + (int)(r.h - height)/2;
-	box(f, id+2, (cui_rect){left, top + height/2, width, 1}, 0,
+	box(f, id+2, (cui_rect){left, top + height/2, width, scale}, 0,
 	    alpha(fg, 32), transparent, 0, 0);
 
 	int count = MIN(usage->count, history);
 	if (count < 2)
 		return;
 	int span = MAX(2, (int)round((width - 1.0) * (count - 1) / (history - 1)) + 1);
-	chart->state.pixels = chart->pixels;
-	chart->state.byte_capacity = sizeof chart->pixels;
+	size_t bytes = (size_t)span * height * 4;
+	if (bytes > chart->byte_capacity) {
+		unsigned char *pixels = realloc(chart->pixels, bytes);
+		if (!pixels)
+			return;
+		chart->pixels = pixels;
+		chart->byte_capacity = bytes;
+	}
 	cui_color color = usage_color(f->config, accent, latest_usage(usage)->value);
 	cui_rect graph = {left + width - span, top, span, height};
 	cui_begin_absolute_box(f->ui, id+3, (cui_box){.width = span, .height = height}, graph);
-	cui_chart(f->ui, id+4, &chart->state, &(cui_chart_options){
+	cui_chart(f->ui, id+4, chart, &(cui_chart_options){
 		.kind = CUI_CHART_AREA, .curve = CUI_CHART_CURVE_LINEAR,
 		.data = usage->history + usage->count - count, .count = count, .data_revision = usage->revision,
 		.width = span, .height = height, .has_domain = true, .domain_min = 0, .domain_max = 100,
 		.hide_axes = true, .hide_x_axis = true, .hide_grid = true, .hide_legend = true,
 		.noninteractive = true, .disable_appear = true,
-		.custom_y_padding = true, .y_padding_top = 1, .y_padding_bottom = 1,
-		.series = {color}, .primary_fill = alpha(color, 55), .line_width = 1.5f,
+		.custom_y_padding = true, .y_padding_top = scale, .y_padding_bottom = scale,
+		.series = {color}, .primary_fill = alpha(color, 55), .line_width = 1.5f * scale,
 	}, cui_string(metric_name[kind]));
 	cui_end_box(f->ui);
 }
@@ -1092,12 +1125,13 @@ bar_usage(Frame *f, ShellUsageChart *chart, const ShellUsage *usage, const Tempe
 static void
 bar_load(Frame *f, const ShellSystem *system, cui_rect r, cui_color fg, cui_color accent)
 {
-	const int gap = 3;
+	const float scale = f->font->scale;
+	const int gap = config_px(f->config, 3);
 	int width = ((int)r.w - (LoadPeriods-1)*gap) / LoadPeriods;
-	int height = MIN(20, (int)r.h - 8);
+	int height = MIN(20*scale, (int)r.h - 8*scale);
 	int x = r.x + ((int)r.w - LoadPeriods*width - (LoadPeriods-1)*gap)/2;
 	int y = r.y + ((int)r.h-height)/2;
-	float radius = MIN(2, width/2.f);
+	float radius = MIN(2*scale, width/2.f);
 	/* The square-root scale leaves room for spikes above one job per logical CPU
 	 * while keeping low load differences legible in a short track. */
 	int capacity = round(height * sqrt(1 / 1.5));
@@ -1111,47 +1145,49 @@ bar_load(Frame *f, const ShellSystem *system, cui_rect r, cui_color fg, cui_colo
 			box(f, id+1, (cui_rect){x, y+height-fill, width, fill}, radius,
 			    color, transparent, 0, 0);
 		}
-		box(f, id+2, (cui_rect){x, y+height-capacity, width, 1}, 0, alpha(fg, 104), transparent, 0, 0);
+		box(f, id+2, (cui_rect){x, y+height-capacity, width, scale}, 0, alpha(fg, 104), transparent, 0, 0);
 	}
 }
 
 static void
 bar_traffic(Frame *f, const Traffic *traffic, int metric, cui_rect r, cui_color fg, cui_color accent)
 {
+	const float scale = f->font->scale;
 	int network = metric == MetricNetwork;
 	int id = network ? 2200 : 2250;
-	cui_rect symbol = {r.x, r.y + ((int)r.h-UsageIconSize)/2, UsageIconSize, UsageIconSize};
+	int icon_size = config_px(f->config, UsageIconSize), gap = config_px(f->config, SystemGap);
+	cui_rect symbol = {r.x, r.y + ((int)r.h-icon_size)/2, icon_size, icon_size};
 	icon(f, id, symbol, usage_icons[metric], accent, &usage_states[metric]);
-	int left = r.x + UsageIconSize + SystemGap;
+	int left = r.x + icon_size + gap;
 	int width = (int)(r.x + r.w) - left;
-	if (width < 12)
+	if (width < 12*scale)
 		return;
 	int middle = r.y + (int)r.h/2;
-	int half = MIN(10, ((int)r.h - 8)/2);
-	int cols = MIN(TRAFFIC_SAMPLES, width/3);
+	int half = MIN(10*scale, ((int)r.h - 8*scale)/2);
+	int cols = MIN(TRAFFIC_SAMPLES, (int)(width/(3*scale)));
 	int first = MAX(0, traffic->count-cols);
 	double peak = network ? 64*1024 : 1024*1024;
 	for (int i = first; i < traffic->count; ++i)
 		for (int k = 0; k < 2; ++k)
 			peak = fmax(peak, traffic->history[i][k]);
-	box(f, id+1, (cui_rect){left, middle, width, 1}, 0, alpha(fg, 52), transparent, 0, 0);
+	box(f, id+1, (cui_rect){left, middle, width, scale}, 0, alpha(fg, 52), transparent, 0, 0);
 	for (int i = 0; i < cols; ++i) {
 		int sample = traffic->count - cols + i;
 		int x = left + i*width/cols;
-		int w = (i+1)*width/cols - i*width/cols - 1;
+		int w = (i+1)*width/cols - i*width/cols - config_px(f->config, 1);
 		for (int k = 0; k < 2; ++k) {
 			double value = sample < 0 ? 0 : traffic->history[sample][k];
 			int height = value > 0 ? MAX(1, round(half * sqrt(value / peak))) : 0;
 			cui_color color = k ? blend(accent, fg, 0.54f) : accent;
 			if (!network) {
 				/* Read and write use two parallel rows, both filling upward. */
-				int floor = middle + (k ? half+1 : -2);
-				box(f, id+2+i*4+k, (cui_rect){x, floor-1, w, 1}, 0, alpha(fg, 48), transparent, 0, 0);
-				height = height ? MAX(1, height-2) : 0;
-				box(f, id+4+i*4+k, (cui_rect){x, floor-height, w, height}, 1, color, transparent, 0, 0);
+				int floor = middle + (k ? half+scale : -2*scale);
+				box(f, id+2+i*4+k, (cui_rect){x, floor-scale, w, scale}, 0, alpha(fg, 48), transparent, 0, 0);
+				height = height ? MAX(1, height-2*scale) : 0;
+				box(f, id+4+i*4+k, (cui_rect){x, floor-height, w, height}, scale, color, transparent, 0, 0);
 			} else {
-				box(f, id+2+i*4+k, (cui_rect){x, k ? middle+2 : middle-height, w, height},
-				    1, color, transparent, 0, 0);
+				box(f, id+2+i*4+k, (cui_rect){x, k ? middle+2*scale : middle-height, w, height},
+				    scale, color, transparent, 0, 0);
 			}
 		}
 	}
@@ -1197,7 +1233,7 @@ place_segments(const Config *c, BarSlot slots[MAX_BAR_SEGMENTS], int w, int marg
 	for (int i = 0; i < c->nsegments; ++i) {
 		BarSlot *s = &slots[order[i]];
 		int width = roundf(s->minimum * s->level);
-		int gap = roundf(c->barseggap * s->level);
+		int gap = roundf(config_px(c, c->barseggap) * s->level);
 		if (width && width + gap <= free) {
 			s->width = width;
 			s->gap = gap;
@@ -1237,7 +1273,7 @@ place_segments(const Config *c, BarSlot slots[MAX_BAR_SEGMENTS], int w, int marg
 }
 
 static void
-measure_segment(BarSlot *slot, const ItemSize items[BarItemCount], const BarPlacement *group)
+measure_segment(BarSlot *slot, const ItemSize items[BarItemCount], const BarPlacement *group, int inset, int gap)
 {
 	int count = 0;
 	unsigned used = 0;
@@ -1251,7 +1287,7 @@ measure_segment(BarSlot *slot, const ItemSize items[BarItemCount], const BarPlac
 		++count;
 	}
 	if (count) {
-		int padding = 2*GroupPadding + (count-1)*GroupGap;
+		int padding = 2*inset + (count-1)*gap;
 		slot->minimum += padding;
 		slot->wanted += padding;
 	}
@@ -1261,14 +1297,14 @@ measure_segment(BarSlot *slot, const ItemSize items[BarItemCount], const BarPlac
 }
 
 static void
-fit_items(ItemSize items[BarItemCount], const BarPlacement *group, int width)
+fit_items(ItemSize items[BarItemCount], const BarPlacement *group, int width, int inset, int gap)
 {
-	int free = width - 2*GroupPadding + GroupGap;
+	int free = width - 2*inset + gap;
 	for (int i = 0; i < group->count; ++i) {
 		ItemSize *item = &items[group->items[i]];
 		if (item->wanted) {
 			item->width = item->minimum;
-			free -= item->width + GroupGap;
+			free -= item->width + gap;
 		}
 	}
 	for (int i = 0; i < BarItemCount; ++i) {
@@ -1286,6 +1322,7 @@ bar_item_draw(Frame *f, ShellBar *bar, const ShellBarModel *m, enum BarItem kind
               const char *date, const char *clock, const ShellTimer *timer,
               time_t now, double tick, int duration, cui_color bg, cui_color accent)
 {
+	const float scale = f->font->scale;
 	const Config *c = f->config;
 	cui_color fg = c->palette[SchemeStatus][ColFg];
 	switch (kind) {
@@ -1297,10 +1334,10 @@ bar_item_draw(Frame *f, ShellBar *bar, const ShellBarModel *m, enum BarItem kind
 		break;
 	case BarTitle: {
 		cui_color ink = c->palette[SchemeTitle][ColFg];
-		glyph(f, 41, r.x+1, r.y+(r.h-17)/2, 17, ActPalette, accent);
+		glyph(f, 41, r.x+scale, r.y+(r.h-17*scale)/2, 17*scale, ActPalette, accent);
 		char title[256];
-		ellipsize(f->font, title, sizeof title, bar->title, r.w-24, f->size, medium);
-		label(f, 42, (cui_rect){r.x+24, r.y, r.w-24, r.h}, title,
+		ellipsize(f->font, title, sizeof title, bar->title, r.w-24*scale, f->size, medium);
+		label(f, 42, (cui_rect){r.x+24*scale, r.y, r.w-24*scale, r.h}, title,
 		      ink, f->size, medium, CUI_ALIGN_START);
 		if (m->title[0])
 			hit(f, r, ActPalette, 0);
@@ -1313,11 +1350,11 @@ bar_item_draw(Frame *f, ShellBar *bar, const ShellBarModel *m, enum BarItem kind
 	case BarTime: {
 		int is_time = kind == BarTime;
 		const char *text = is_time ? clock : date;
-		r.y += 2;
-		r.h -= 4;
+		r.y += 2*scale;
+		r.h -= 4*scale;
 		float size = f->size;
-		f->size = bar_clock_size(size);
-		int with_icon = r.w >= textwidth(f, text, f->size, mono) + 34;
+		f->size = bar_clock_size(size, scale);
+		int with_icon = r.w >= textwidth(f, text, f->size, mono) + 34*scale;
 		double progress = is_time && timer->active && c->timer_indicator && timer->duration > 0
 		                  ? 1 - fmin(fmax(shell_timer_remaining(timer, now, tick) / timer->duration, 0), 1) : -1;
 		bar_clock(f, r, text, is_time ? ActClock : ActCalendar,
@@ -1362,7 +1399,7 @@ bar_item_draw(Frame *f, ShellBar *bar, const ShellBarModel *m, enum BarItem kind
 	case BarBrightness: {
 		enum Control control = kind - BarBattery;
 		const ControlReading *data = &m->controls->reading[control];
-		int size = 22;
+		int size = config_px(c, 22);
 		int level = control == ControlBattery ? data->level : controls_value(m->controls, control);
 		cui_rect symbol = {r.x+((int)r.w-size)/2, r.y+((int)r.h-size)/2, size, size};
 		level_icon(f, 1000+control*10, symbol, control, data, level, fg, bg, accent);
@@ -1380,6 +1417,7 @@ shell_bar_draw(const ShellHost *host, const ShellFont *font, unsigned revision,
                const Config *c, ShellBar *bar, Window window, const ShellBarModel *m,
                const ShellTimer *timer, time_t now, double tick)
 {
+	const float scale = font->scale;
 	int w = m->w, h = m->h, y = m->pad + m->slide;
 	int height = h - 2*m->pad;
 	double elapsed = bar->last_frame ? tick - bar->last_frame : 0;
@@ -1406,8 +1444,12 @@ shell_bar_draw(const ShellHost *host, const ShellFont *font, unsigned revision,
 	memset(bar->metrics, 0, sizeof bar->metrics);
 	bar->tray_clip_width = 0;
 	cui_rect shapes[MAX_BAR_SEGMENTS];
-	int n = 0, margin = MIN(c->barmargin, w / 8);
-	float radius = c->segradius, size = f.size;
+	int n = 0, margin = MIN(config_px(c, c->barmargin), w / 8);
+	int inset = config_px(c, GroupPadding), gap = config_px(c, GroupGap);
+	int icon_size = config_px(c, UsageIconSize), system_gap = config_px(c, SystemGap);
+	int load_minimum = config_px(c, LoadMinWidth);
+	int control_width = config_px(c, 24);
+	float radius = config_px(c, c->segradius), size = f.size;
 	cui_color accent = alpha(c->palette[SchemeSel][ColBg], 255);
 	cui_color outline = alpha(c->palette[SchemeNorm][ColBorder], 170);
 	cui_color status_bg = surface_color(&f, SchemeStatus), bar_bg = surface_color(&f, SchemeBar);
@@ -1424,35 +1466,35 @@ shell_bar_draw(const ShellHost *host, const ShellFont *font, unsigned revision,
 	char status[512];
 	cui_text_color_span spans[64];
 	status_parse(bar->status, status, spans, c->palette[SchemeStatus][ColFg]);
-	int tags = tags_width(&f, m), title = bar->title[0] ? textwidth(&f, bar->title, size, medium) + 24 : 0;
+	int tags = tags_width(&f, m), title = bar->title[0] ? textwidth(&f, bar->title, size, medium) + 24*scale : 0;
 	int statusw = status[0] ? textwidth(&f, status, size, mono) : 0;
 	if (m->title[0])
 		statusw = MIN(statusw, w/3);
-	float clock_size = bar_clock_size(size);
+	float clock_size = bar_clock_size(size, scale);
 	int dw = textwidth(&f, date, clock_size, mono), cw = textwidth(&f, clock, clock_size, mono);
 	ItemSize sizes[BarItemCount] = {
-		[BarTags] = {tags, MIN(tags, 32), 0},
-		[BarLayout] = {m->layout < 0 ? 0 : LayoutButtonWidth-6, m->layout < 0 ? 0 : 18, 0},
-		[BarTitle] = {title, MIN(38, title), 0},
-		[BarStatus] = {statusw, MIN(statusw, 24), 0},
-		[BarCpu] = {UsageIconSize+SystemGap+c->cpu_width, UsageIconSize, 0},
-		[BarGpu] = {UsageIconSize+SystemGap+c->gpu_width, UsageIconSize, 0},
-		[BarRam] = {UsageIconSize+SystemGap+c->ram_width, UsageIconSize, 0},
-		[BarLoad] = {c->load_width, LoadMinWidth, 0},
-		[BarNetwork] = {UsageIconSize+SystemGap+c->network_width, UsageIconSize, 0},
-		[BarDisk] = {UsageIconSize+SystemGap+c->disk_width, UsageIconSize, 0},
-		[BarDate] = {dw+39, dw+6, 0},
-		[BarTime] = {cw+39, cw+6, 0},
-		[BarTray] = {m->tray_width, host->shape ? MIN(m->tray_width, 16) : m->tray_width, 0},
-		[BarBattery] = {24, 24, 0},
-		[BarVolume] = {24, 24, 0},
-		[BarBrightness] = {24, 24, 0},
+		[BarTags] = {tags, MIN(tags, config_px(c, 32)), 0},
+		[BarLayout] = {m->layout < 0 ? 0 : config_px(c, LayoutButtonWidth-6), m->layout < 0 ? 0 : config_px(c, 18), 0},
+		[BarTitle] = {title, MIN(config_px(c, 38), title), 0},
+		[BarStatus] = {statusw, MIN(statusw, config_px(c, 24)), 0},
+		[BarCpu] = {icon_size+system_gap+config_px(c, c->cpu_width), icon_size, 0},
+		[BarGpu] = {icon_size+system_gap+config_px(c, c->gpu_width), icon_size, 0},
+		[BarRam] = {icon_size+system_gap+config_px(c, c->ram_width), icon_size, 0},
+		[BarLoad] = {config_px(c, c->load_width), load_minimum, 0},
+		[BarNetwork] = {icon_size+system_gap+config_px(c, c->network_width), icon_size, 0},
+		[BarDisk] = {icon_size+system_gap+config_px(c, c->disk_width), icon_size, 0},
+		[BarDate] = {dw+config_px(c, 39), dw+config_px(c, 6), 0},
+		[BarTime] = {cw+config_px(c, 39), cw+config_px(c, 6), 0},
+		[BarTray] = {m->tray_width, host->shape ? MIN(m->tray_width, config_px(c, 16)) : m->tray_width, 0},
+		[BarBattery] = {control_width, control_width, 0},
+		[BarVolume] = {control_width, control_width, 0},
+		[BarBrightness] = {control_width, control_width, 0},
 	};
 	for (int metric = UsageCpu; metric <= UsageGpu; ++metric) {
 		char temperature[24];
 		int width = bar_temperature(&f, usage_temperature(m->system, metric), temperature, sizeof temperature);
 		if (width)
-			sizes[BarCpu+metric].wanted += SystemGap + width;
+			sizes[BarCpu+metric].wanted += system_gap + width;
 	}
 	unsigned inactive = (!m->title[0] ? 1u<<BarTitle : 0) | (!m->status[0] ? 1u<<BarStatus : 0) |
 	                    (!m->tray_shown ? 1u<<BarTray : 0);
@@ -1468,7 +1510,7 @@ shell_bar_draw(const ShellHost *host, const ShellFont *font, unsigned revision,
 		int item = g->items[0];
 		s->align = !c->custom_segments && g->count == 1 && item == BarTitle
 		           ? (enum BarAlign)c->titlealign : g->align;
-		measure_segment(s, g->count == 1 ? sizes : current, g);
+		measure_segment(s, g->count == 1 ? sizes : current, g, inset, gap);
 		int shown = s->wanted && !(m->hidden & (1u << i)) &&
 		            (g->count > 1 || !(inactive & (1u << item)));
 		int motion = duration;
@@ -1510,8 +1552,8 @@ shell_bar_draw(const ShellHost *host, const ShellFont *font, unsigned revision,
 		cui_rect visible_charts[MetricControl] = {{0, 0, 0, 0}};
 		memcpy(items, g->count == 1 ? sizes : current, sizeof items);
 		int full = MAX(s->minimum, (int)roundf(r.w / s->level));
-		fit_items(items, g, full);
-		int x = GroupPadding + (sliding ? 0 : (int)r.x) + (s->align == BarRight ? r.w-full : 0);
+		fit_items(items, g, full, inset, gap);
+		int x = inset + (sliding ? 0 : (int)r.x) + (s->align == BarRight ? r.w-full : 0);
 		int item_y = sliding ? 0 : r.y;
 		int drawn = 0;
 		for (int j = 0; j < g->count; ++j) {
@@ -1520,25 +1562,25 @@ shell_bar_draw(const ShellHost *host, const ShellFont *font, unsigned revision,
 			if (!width)
 				continue;
 			if (drawn++ && c->separators)
-				box(&child, id+2+j, (cui_rect){x-GroupGap/2-1, item_y+8, 1, height-16},
+				box(&child, id+2+j, (cui_rect){x-gap/2-scale, item_y+8*scale, scale, height-16*scale},
 				    0, outline, transparent, 0, 0);
 			cui_rect item = {x, item_y, width, height};
 			if (inside(item, child.hover_x, child.hover_y) &&
 			    kind != BarTags && kind != BarDate && kind != BarTime && kind != BarTray)
-				box(&child, id+16+j, (cui_rect){x-2, item_y+3, width+4, height-6}, radius,
+				box(&child, id+16+j, (cui_rect){x-2*scale, item_y+3*scale, width+4*scale, height-6*scale}, radius,
 				    blend(bg, c->palette[SchemeStatus][ColFg], 0.08f), transparent, 0, 0);
 			if (sliding && kind >= BarCpu && kind <= BarDisk)
 				visible_charts[kind-BarCpu] = group_rect(&child, item);
 			else
 				bar_item_draw(&child, bar, m, kind, item, date, clock, timer, now, tick, duration, bg, accent);
-			x += width + GroupGap;
+			x += width + gap;
 			tags_drawn |= kind == BarTags;
 		}
 		if (sliding) {
 			cui_end_box(f.ui);
 			for (int j = 0; j < MetricControl; ++j) {
 				cui_rect chart = visible_charts[j];
-				int minimum = j == MetricLoad ? LoadMinWidth : UsageIconSize;
+				int minimum = j == MetricLoad ? load_minimum : icon_size;
 				if (chart.w >= minimum)
 					bar_item_draw(&f, bar, m, BarCpu+j, chart, date, clock, timer, now, tick, duration, bg, accent);
 			}
@@ -1617,7 +1659,8 @@ shell_tooltip_draw(const ShellHost *host, const ShellFont *font, unsigned revisi
                    const Config *c, ShellTooltip *tip, const ShellSystem *system,
                    const Controls *controls, int metric, cui_rect monitor, cui_rect anchor)
 {
-	const int padding = 11, gap = 6;
+	const float scale = font->scale;
+	const int padding = config_px(c, 11), gap = config_px(c, 6);
 	int load = metric == MetricLoad;
 	int kind = metric - MetricControl;
 	const char *name = kind >= 0 ? control_name[kind] : metric_name[metric];
@@ -1630,23 +1673,23 @@ shell_tooltip_draw(const ShellHost *host, const ShellFont *font, unsigned revisi
 	char temperature[24] = "Unavailable";
 	if (sensor && sensor->path[0])
 		snprintf(temperature, sizeof temperature, "%.1f °C", sensor->millidegrees / 1000.0);
-	float size = fmaxf(11, font->size - 3);
+	float size = fmaxf(11*scale, font->size - 3*scale);
 	Frame f = {.font = font, .config = c, .composite = host->composited, .size = size};
-	int pad = host->composited && c->shadows && c->shadow_opacity ? 4*c->bar_shadow_blur : 0;
-	int row = ceilf(size) + 8;
+	int pad = host->composited && c->shadows && c->shadow_opacity ? config_px(c, 4*c->bar_shadow_blur) : 0;
+	int row = ceilf(size) + config_px(c, 8);
 	int gpu_missing = metric == UsageGpu && system->activity.gpu_kind == GpuUnavailable;
 	const char *example = (reading && !reading->available) || gpu_missing ? "Unavailable"
 	                      : reading && reading->muted ? "Muted" : "100%";
 	int width = load || traffic ? 13*size : textwidth(&f, name, size, medium) +
-	            textwidth(&f, example, size, mono) + 2*padding + 14;
+	            textwidth(&f, example, size, mono) + 2*padding + config_px(c, 14);
 	if (!reading)
-		width = MAX(width, textwidth(&f, "Update interval", size-2, regular) +
-		            textwidth(&f, "60000 ms", size-2, mono) + 2*padding + 14);
+		width = MAX(width, textwidth(&f, "Update interval", size-2*scale, regular) +
+		            textwidth(&f, "60000 ms", size-2*scale, mono) + 2*padding + config_px(c, 14));
 	if (sensor)
-		width = MAX(width, textwidth(&f, "Temperature", size-1, regular) +
-		            textwidth(&f, temperature, size, mono) + 2*padding + 14);
+		width = MAX(width, textwidth(&f, "Temperature", size-scale, regular) +
+		            textwidth(&f, temperature, size, mono) + 2*padding + config_px(c, 14));
 	int rows = load || traffic ? 3 : 1 + (sensor != NULL);
-	int height = (rows + !reading)*row + 12;
+	int height = (rows + !reading)*row + config_px(c, 12);
 	int w = width + 2*pad, h = height + 2*pad;
 	if (w > monitor.w || h + anchor.h + gap > monitor.h) {
 		shell_tooltip_hide(host, c, tip);
@@ -1681,9 +1724,9 @@ shell_tooltip_draw(const ShellHost *host, const ShellFont *font, unsigned revisi
 	cui_color accent = alpha(c->palette[SchemeSel][ColBg], 255);
 	cui_color muted = blend(bg, fg, 0.75f), outline = blend(bg, fg, 0.22f);
 	cui_rect body = {pad, pad, width, height};
-	box(&f, 1, body, c->panelradius, alpha(bg, host->composited ? c->panel_opacity : 255), outline, 1, 1);
+	box(&f, 1, body, config_px(c, c->panelradius), alpha(bg, host->composited ? c->panel_opacity : 255), outline, 1, 1);
 	int inner = width - 2*padding;
-	label(&f, 2, (cui_rect){pad+padding, pad+6, inner, row}, name,
+	label(&f, 2, (cui_rect){pad+padding, pad+6*scale, inner, row}, name,
 	      fg, size, medium, CUI_ALIGN_START);
 	if (load) {
 		static const char *period[] = {"1 min", "5 min", "15 min"};
@@ -1696,9 +1739,9 @@ shell_tooltip_draw(const ShellHost *host, const ShellFont *font, unsigned revisi
 				value_color = usage_color(c, accent, 100 * system->load[i] / system->cpus);
 			}
 			int xx = pad+padding+i*col;
-			label(&f, 3+i*2, (cui_rect){xx, pad+6+row, col, row}, period[i],
-			      muted, size-2, regular, CUI_ALIGN_CENTER);
-			label(&f, 4+i*2, (cui_rect){xx, pad+6+2*row, col, row}, text,
+			label(&f, 3+i*2, (cui_rect){xx, pad+6*scale+row, col, row}, period[i],
+			      muted, size-2*scale, regular, CUI_ALIGN_CENTER);
+			label(&f, 4+i*2, (cui_rect){xx, pad+6*scale+2*row, col, row}, text,
 			      value_color, size, mono, CUI_ALIGN_CENTER);
 		}
 	} else if (traffic) {
@@ -1708,8 +1751,8 @@ shell_tooltip_draw(const ShellHost *host, const ShellFont *font, unsigned revisi
 			char rate[40] = "–";
 			if (traffic->count)
 				format_rate(rate, sizeof rate, traffic->history[traffic->count-1][i]);
-			cui_rect line = {pad+padding, pad+6+(i+1)*row, inner, row};
-			label(&f, 3+i*2, line, labels[i], muted, size-1, regular, CUI_ALIGN_START);
+			cui_rect line = {pad+padding, pad+6*scale+(i+1)*row, inner, row};
+			label(&f, 3+i*2, line, labels[i], muted, size-scale, regular, CUI_ALIGN_START);
 			label(&f, 4+i*2, line, rate, i ? blend(accent, fg, 0.54f) : accent, size, mono, CUI_ALIGN_END);
 		}
 	} else if (reading) {
@@ -1719,7 +1762,7 @@ shell_tooltip_draw(const ShellHost *host, const ShellFont *font, unsigned revisi
 			snprintf(text, sizeof text, "Muted");
 		else if (reading->available)
 			snprintf(text, sizeof text, "%d%%", value);
-		label(&f, 3, (cui_rect){pad+padding, pad+6, inner, row}, text,
+		label(&f, 3, (cui_rect){pad+padding, pad+6*scale, inner, row}, text,
 		      reading->available ? control_color(c, kind, value, accent) : muted, size, mono, CUI_ALIGN_END);
 	} else {
 		char text[20] = "–";
@@ -1728,24 +1771,24 @@ shell_tooltip_draw(const ShellHost *host, const ShellFont *font, unsigned revisi
 			snprintf(text, sizeof text, "%d%%", (int)round(latest->value));
 		else if (gpu_missing)
 			snprintf(text, sizeof text, "Unavailable");
-		label(&f, 3, (cui_rect){pad+padding, pad+6, inner, row}, text,
+		label(&f, 3, (cui_rect){pad+padding, pad+6*scale, inner, row}, text,
 		      latest ? usage_color(c, accent, latest->value) : muted, size, mono, CUI_ALIGN_END);
 	}
 	if (sensor) {
-		cui_rect line = {pad+padding, pad+6+row, inner, row};
+		cui_rect line = {pad+padding, pad+6*scale+row, inner, row};
 		cui_color color = sensor->path[0] ? temperature_color(c, metric, sensor->millidegrees, fg) : muted;
-		label(&f, 4, line, "Temperature", muted, size-1, regular, CUI_ALIGN_START);
+		label(&f, 4, line, "Temperature", muted, size-scale, regular, CUI_ALIGN_START);
 		label(&f, 5, line, temperature, color, size, mono, CUI_ALIGN_END);
 	}
 	if (!reading) {
 		char interval[24];
 		snprintf(interval, sizeof interval, "%d ms", system->interval);
-		cui_rect footer = {pad+padding, pad+6+rows*row, inner, row};
-		label(&f, 12, footer, "Update interval", muted, size-2, regular, CUI_ALIGN_START);
-		label(&f, 13, footer, interval, accent, size-2, mono, CUI_ALIGN_END);
+		cui_rect footer = {pad+padding, pad+6*scale+rows*row, inner, row};
+		label(&f, 12, footer, "Update interval", muted, size-2*scale, regular, CUI_ALIGN_START);
+		label(&f, 13, footer, interval, accent, size-2*scale, mono, CUI_ALIGN_END);
 	}
 	if (render(host, &tip->surface)) {
-		shape(host, &tip->surface, tip->win, w, h, &body, 1, c->panelradius, pad, 0, 0, h);
+		shape(host, &tip->surface, tip->win, w, h, &body, 1, config_px(c, c->panelradius), pad, 0, 0, h);
 		if (!tip->mapped)
 			XMapRaised(dpy, tip->win);
 		blit(host, &tip->surface, tip->win);
@@ -1782,9 +1825,12 @@ enum { ClockHeader = 54, ClockZone = 40, ClockFooter = 42, ClockEditor = 146, Cl
 static int
 clock_height(const Config *config, int limit, int open, int active, int *zone_rows)
 {
-	int base = ClockHeader + ClockFooter + (open ? (active ? ClockCancel : ClockEditor) : 0);
-	*zone_rows = MAX(0, MIN(config->nzones+1, (limit-base)/ClockZone));
-	return base + *zone_rows*ClockZone;
+	int base = config_px(config, ClockHeader) + config_px(config, ClockFooter);
+	if (open)
+		base += config_px(config, active ? ClockCancel : ClockEditor);
+	int zone = config_px(config, ClockZone);
+	*zone_rows = MAX(0, MIN(config->nzones+1, (limit-base)/zone));
+	return base + *zone_rows*zone;
 }
 
 void
@@ -1817,30 +1863,33 @@ shell_panel_open(const ShellHost *host, const Config *config, ShellPanel *panel,
                  int by, int bh, float anchor, Time event_time)
 {
 	int control = shell_panel_control(kind);
-	if (w < 210 || h < (control >= 0 ? 100 : 160))
+	if (w < config_px(config, 210) || h < config_px(config, control >= 0 ? 100 : 160))
 		return 0;
 	shell_panel_close(host, panel);
 	int pad = shell_popup_padding(host, config);
-	int width = MIN(control >= 0 ? config->controls_width : kind == ActPalette ? config->palette_width
-	                : kind == ActClock ? config->clock_width : config->calendar_width, w - 12 - 2*pad);
-	const int separation = 7;
+	int preferred_width = control >= 0 ? config->controls_width : kind == ActPalette ? config->palette_width
+	                      : kind == ActClock ? config->clock_width : config->calendar_width;
+	int width = MIN(config_px(config, preferred_width), w - config_px(config, 12) - 2*pad);
+	if (width <= 0)
+		return 0;
+	const int separation = config_px(config, 7);
 	int bar_inset = shell_bar_inset(config);
-	int py = kind == ActPalette ? y + (h - MIN(420, h-16))/4
+	int py = kind == ActPalette ? y + (h - MIN(config_px(config, 420), h-config_px(config, 16)))/4
 	         : config->topbar ? by + bh - bar_inset + separation - pad
 	                          : by + bar_inset - separation + pad;
-	int available = kind == ActPalette ? y + h - py - 8
-	                : config->topbar ? y + h - py - 6 : py - y - 6;
+	int available = kind == ActPalette ? y + h - py - config_px(config, 8)
+	                : config->topbar ? y + h - py - config_px(config, 6) : py - y - config_px(config, 6);
 	int zone_rows = 0, clock_anchor = py, clock_limit = available - 2*pad;
-	int height = control >= 0 ? (control == ControlBattery ? 134 : control == ControlVolume ? 216 : 113)
-	             : kind == ActCalendar ? 364 : kind == ActPalette ? 420
+	int height = control >= 0 ? config_px(config, control == ControlBattery ? 134 : control == ControlVolume ? 216 : 113)
+	             : kind == ActCalendar ? config_px(config, 364) : kind == ActPalette ? config_px(config, 420)
 	             : clock_height(config, clock_limit, 0, 0, &zone_rows);
 	height = MIN(height, available - 2*pad);
 	int control_minimum = control == ControlVolume ? 200 : 100;
-	if (height < (control >= 0 ? control_minimum : kind == ActClock ? ClockHeader+ClockFooter+ClockZone
-	              : kind == ActCalendar ? 240 : 160))
+	int minimum = control >= 0 ? control_minimum : kind == ActCalendar ? 240 : 160;
+	if (kind == ActClock ? !zone_rows : height < config_px(config, minimum))
 		return 0;
 	int px = kind == ActPalette ? x + (w - width)/2 - pad : anchor - width/2 - pad;
-	int margin = MIN(config->barmargin, (w - width)/2);
+	int margin = MIN(config_px(config, config->barmargin), (w - width)/2);
 	int edge = MAX(0, margin - pad);
 	px = MAX(x + edge, MIN(px, x + w - width - 2*pad - edge));
 	/* Keep the X window and its entrance animation stable as Timer expands.
@@ -1887,7 +1936,7 @@ shell_panel_open(const ShellHost *host, const Config *config, ShellPanel *panel,
 	if (fixed_height) {
 		cui_rect body = shell_panel_body(config, panel);
 		shape(host, &panel->surface, panel->win, width+2*pad, window_height, &body, 1,
-		      config->panelradius, pad, 1, 0, window_height);
+		      config_px(config, config->panelradius), pad, 1, 0, window_height);
 	}
 	XMapRaised(dpy, panel->win);
 	int pointer = XGrabPointer(dpy, panel->win, False, ButtonPressMask | ButtonReleaseMask | PointerMotionMask,
@@ -1926,7 +1975,7 @@ text_link(Frame *f, int id, cui_rect r, const char *text, float size, cui_color 
           enum ShellAction action, time_t value, int mono_text)
 {
 	if (inside(r, f->hover_x, f->hover_y))
-		box(f, id, r, f->config->panelradius, alpha(fg, 25), transparent, 0, 0);
+		box(f, id, r, config_px(f->config, f->config->panelradius), alpha(fg, 25), transparent, 0, 0);
 	label(f, id+1, r, text, fg, size, mono_text ? mono : medium, CUI_ALIGN_CENTER);
 	hit(f, r, action, value);
 }
@@ -1934,10 +1983,11 @@ text_link(Frame *f, int id, cui_rect r, const char *text, float size, cui_color 
 static void
 calendar_grid(Frame *f, const ShellPanel *p, cui_color fg, cui_color accent, cui_color ink, cui_color card)
 {
+	const float scale = f->font->scale;
 	int months = p->calendar_view == CalendarMonths;
 	int first = months ? 0 : p->browse_year;
-	float x = p->pad+17, y = p->pad+69, width = p->width-34;
-	float row = (p->height-127)/4.0f, col = width/3;
+	float x = p->pad+17*scale, y = p->pad+69*scale, width = p->width-34*scale;
+	float row = (p->height-127*scale)/4.0f, col = width/3;
 	for (int i = 0; i < 12 && (months || first+i < 10000); ++i) {
 		int value = first+i;
 		int current = months ? p->browse_year == p->year && value == p->month : value == p->year;
@@ -1948,9 +1998,9 @@ calendar_grid(Frame *f, const ShellPanel *p, cui_color fg, cui_color accent, cui
 		} else {
 			snprintf(text, sizeof text, "%d", value);
 		}
-		cui_rect r = {x+i%3*col, y+i/3*row, col-5, row-5};
+		cui_rect r = {x+i%3*col, y+i/3*row, col-5*scale, row-5*scale};
 		int id = 200+i*3;
-		box(f, id, r, f->config->panelradius, current ? accent : card, transparent, 0, 0);
+		box(f, id, r, f->config->panelradius * scale, current ? accent : card, transparent, 0, 0);
 		text_link(f, id+1, r, text, f->size, current ? ink : fg,
 		          months ? ActCalendarMonth : ActCalendarYear, value, !months);
 	}
@@ -1960,37 +2010,38 @@ static void
 calendar(Frame *f, const ShellPanel *p, const struct tm *local, cui_color fg,
          cui_color muted, cui_color accent, cui_color ink, cui_color card)
 {
+	const float scale = f->font->scale;
 	struct tm first = {.tm_year = p->year-1900, .tm_mon = p->month, .tm_mday = 1, .tm_hour = 12, .tm_isdst = -1};
 	mktime(&first);
 	float x = p->pad, y = p->pad, w = p->width, h = p->height;
-	float header_room = MAX(55, w-124);
+	float header_room = MAX(55*scale, w-124*scale);
 	char year[24];
 	if (p->calendar_view == CalendarYears) {
 		snprintf(year, sizeof year, "%d – %d", p->browse_year, MIN(9999, p->browse_year+CalendarYearPage-1));
-		text_link(f, 110, (cui_rect){x+15, y+12, MIN(137, header_room), 36}, year, f->size, accent,
+		text_link(f, 110, (cui_rect){x+15*scale, y+12*scale, MIN(137*scale, header_room), 36*scale}, year, f->size, accent,
 		          ActYearGrid, 0, 1);
 	} else if (p->calendar_view == CalendarMonths) {
 		snprintf(year, sizeof year, "%d", p->browse_year);
-		text_link(f, 110, (cui_rect){x+15, y+12, MIN(92, header_room), 36}, year, f->size+3, accent,
+		text_link(f, 110, (cui_rect){x+15*scale, y+12*scale, MIN(92*scale, header_room), 36*scale}, year, f->size+3*scale, accent,
 		          ActYearGrid, 0, 1);
 	} else {
 		char month[64];
 		strftime(month, sizeof month, "%B", &first);
-		float vacancy = MAX(27, header_room-55);
-		if (textwidth(f, month, f->size+2, medium) + 10 > vacancy)
+		float vacancy = MAX(27*scale, header_room-55*scale);
+		if (textwidth(f, month, f->size+2*scale, medium) + 10*scale > vacancy)
 			strftime(month, sizeof month, "%b", &first);
-		float month_width = MIN(vacancy, textwidth(f, month, f->size+2, medium)+14);
+		float month_width = MIN(vacancy, textwidth(f, month, f->size+2*scale, medium)+14*scale);
 		snprintf(year, sizeof year, "%d", p->year);
-		text_link(f, 110, (cui_rect){x+13, y+12, month_width, 36}, month, f->size+2, fg, ActMonthGrid, 0, 0);
-		text_link(f, 113, (cui_rect){x+13+month_width, y+12, 55, 36}, year, f->size, accent, ActYearGrid, 0, 1);
+		text_link(f, 110, (cui_rect){x+13*scale, y+12*scale, month_width, 36*scale}, month, f->size+2*scale, fg, ActMonthGrid, 0, 0);
+		text_link(f, 113, (cui_rect){x+13*scale+month_width, y+12*scale, 55*scale, 36*scale}, year, f->size, accent, ActYearGrid, 0, 1);
 	}
-	button(f, 120, (cui_rect){x+w-100, y+12, 38, 36}, "", ActPast, card, fg, 18);
-	button(f, 130, (cui_rect){x+w-55, y+12, 38, 36}, "", ActFuture, card, fg, 18);
-	box(f, 140, (cui_rect){x+17, y+56, w-34, 1}, 0, card, transparent, 0, 0);
-	button(f, 310, (cui_rect){x+17, y+h-44, 80, 32}, "Today", ActToday, card, fg, 0);
+	button(f, 120, (cui_rect){x+w-100*scale, y+12*scale, 38*scale, 36*scale}, "", ActPast, card, fg, 18*scale);
+	button(f, 130, (cui_rect){x+w-55*scale, y+12*scale, 38*scale, 36*scale}, "", ActFuture, card, fg, 18*scale);
+	box(f, 140, (cui_rect){x+17*scale, y+56*scale, w-34*scale, scale}, 0, card, transparent, 0, 0);
+	button(f, 310, (cui_rect){x+17*scale, y+h-44*scale, 80*scale, 32*scale}, "Today", ActToday, card, fg, 0);
 	char today[80];
-	float date_size = MAX(9, f->size-1);
-	cui_rect date = {x+108, y+h-44, w-125, 32};
+	float date_size = MAX(9*scale, f->size-scale);
+	cui_rect date = {x+108*scale, y+h-44*scale, w-125*scale, 32*scale};
 	strftime(today, sizeof today, "%A, %d %B", local);
 	if (textwidth(f, today, date_size, mono) > date.w)
 		strftime(today, sizeof today, "%a, %d %b", local);
@@ -1999,15 +2050,15 @@ calendar(Frame *f, const ShellPanel *p, const struct tm *local, cui_color fg,
 		calendar_grid(f, p, fg, accent, ink, card);
 		return;
 	}
-	int cell = (w - 34)/7;
-	int row = MAX(15, MIN(37, ((int)h - 138)/6));
+	int cell = (w - 34*scale)/7;
+	int row = MAX(15*scale, MIN(37*scale, (h - 138*scale)/6));
 	float gridx = x + (w - 7*cell)/2;
 	for (int i = 0; i < 7; ++i) {
 		struct tm day = {.tm_wday = (i + 1) % 7};
 		char caption[32];
 		strftime(caption, sizeof caption, "%a", &day);
-		label(f, 150+i, (cui_rect){gridx+i*cell, y+62, cell, 24},
-		      caption, muted, MAX(9, f->size-2), medium, CUI_ALIGN_CENTER);
+		label(f, 150+i, (cui_rect){gridx+i*cell, y+62*scale, cell, 24*scale},
+		      caption, muted, MAX(9*scale, f->size-2*scale), medium, CUI_ALIGN_CENTER);
 	}
 	struct tm last = {.tm_year = p->year-1900, .tm_mon = p->month+1, .tm_mday = 0,
 	                  .tm_hour = 12, .tm_isdst = -1};
@@ -2018,11 +2069,11 @@ calendar(Frame *f, const ShellPanel *p, const struct tm *local, cui_color fg,
 		if (day < 1 || day > last.tm_mday)
 			continue;
 		int today = day == local->tm_mday && p->month == local->tm_mon && p->year == local->tm_year + 1900;
-		cui_rect r = {gridx+(i%7)*cell+2, y+89+(i/7)*row, cell-4, row-2};
+		cui_rect r = {gridx+(i%7)*cell+2*scale, y+89*scale+(i/7)*row, cell-4*scale, row-2*scale};
 		if (today)
-			box(f, 200+i, r, f->config->panelradius, accent, transparent, 0, 0);
+			box(f, 200+i, r, f->config->panelradius * scale, accent, transparent, 0, 0);
 		else if (inside(r, f->hover_x, f->hover_y))
-			box(f, 200+i, r, f->config->panelradius, card, transparent, 0, 0);
+			box(f, 200+i, r, f->config->panelradius * scale, card, transparent, 0, 0);
 		char text[8];
 		snprintf(text, sizeof text, "%d", day);
 		label(f, 250+i, r, text, today ? ink : i%7 > 4 ? muted : fg,
@@ -2035,13 +2086,14 @@ static void
 timer_presets(Frame *f, ShellPanel *p, cui_rect row, time_t now, const struct tm *local,
               cui_color fg, cui_color accent, cui_color card)
 {
+	const float scale = f->font->scale;
 	int count = p->at ? f->config->at_presets : f->config->nin_presets;
 	p->preset_area = row;
 	p->preset_more = 0;
 	if (!count)
 		return;
-	const float side = 18, gap = 7;
-	float size = MAX(9, f->size-2);
+	const float side = 18*scale, gap = 7*scale;
+	float size = MAX(9*scale, f->size-2*scale);
 	float left = row.x+side;
 	float right = row.x+row.w-side;
 	time_t candidate = now - local->tm_sec + 60;
@@ -2071,22 +2123,22 @@ timer_presets(Frame *f, ShellPanel *p, cui_rect row, time_t now, const struct tm
 		}
 		if (i < p->preset_start)
 			continue;
-		float width = textwidth(f, caption, size, mono) + 14;
+		float width = textwidth(f, caption, size, mono) + 14*scale;
 		if (left + width > right) {
 			p->preset_more = 1;
 			break;
 		}
-		cui_rect chip = {left, row.y+2, width, row.h-4};
+		cui_rect chip = {left, row.y+2*scale, width, row.h-4*scale};
 		cui_color fill = inside(chip, f->hover_x, f->hover_y) ? blend(card, accent, 0.20f) : card;
-		box(f, 400+i*2, chip, f->config->panelradius, fill, transparent, 0, 0);
+		box(f, 400+i*2, chip, f->config->panelradius * scale, fill, transparent, 0, 0);
 		label(f, 401+i*2, chip, caption, fg, size, mono, CUI_ALIGN_CENTER);
 		hit(f, chip, p->at ? ActTimerAtPreset : ActTimerInPreset, value);
 		left += width + gap;
 	}
 	if (p->preset_start)
-		button(f, 454, (cui_rect){row.x, row.y, side, row.h}, "", ActPresetPrevious, transparent, accent, 12);
+		button(f, 454, (cui_rect){row.x, row.y, side, row.h}, "", ActPresetPrevious, transparent, accent, 12*scale);
 	if (p->preset_more)
-		button(f, 458, (cui_rect){right, row.y, side, row.h}, "", ActPresetNext, transparent, accent, 12);
+		button(f, 458, (cui_rect){right, row.y, side, row.h}, "", ActPresetNext, transparent, accent, 12*scale);
 }
 
 static void
@@ -2094,8 +2146,9 @@ timer_field(Frame *f, int id, cui_rect field, const char *value, const char *pla
             int focus, int cursor, enum ShellAction action, cui_text_style style,
             cui_color fg, cui_color muted, cui_color accent, cui_color card, cui_color outline)
 {
-	float size = MAX(9, f->size - 2);
-	cui_rect text = {field.x+9, field.y, field.w-18, field.h};
+	const float scale = f->font->scale;
+	float size = MAX(9*scale, f->size - 2*scale);
+	cui_rect text = {field.x+9*scale, field.y, field.w-18*scale, field.h};
 	const char *start = value;
 	float caret = 0;
 	if (focus) {
@@ -2105,7 +2158,7 @@ timer_field(Frame *f, int id, cui_rect field, const char *value, const char *pla
 			memcpy(prefix, value+skip, cursor-skip);
 			prefix[cursor-skip] = 0;
 			caret = textwidth(f, prefix, size, style);
-			if (caret <= text.w - 2)
+			if (caret <= text.w - 2*scale)
 				break;
 			do {
 				++skip;
@@ -2114,10 +2167,10 @@ timer_field(Frame *f, int id, cui_rect field, const char *value, const char *pla
 		}
 		start += skip;
 	}
-	box(f, id, field, f->config->panelradius, card, focus ? accent : outline, 1, 0);
+	box(f, id, field, f->config->panelradius * scale, card, focus ? accent : outline, 1, 0);
 	label(f, id+1, text, *value ? start : placeholder, *value ? fg : muted, size, style, CUI_ALIGN_START);
 	if (focus)
-		box(f, id+2, (cui_rect){text.x+caret, field.y+(field.h-size)/2, 1, size}, 0, accent, transparent, 0, 0);
+		box(f, id+2, (cui_rect){text.x+caret, field.y+(field.h-size)/2, scale, size}, 0, accent, transparent, 0, 0);
 	hit(f, field, action, 0);
 }
 
@@ -2126,22 +2179,24 @@ world_clock(Frame *f, ShellPanel *p, const ShellTimer *timer, const struct tm *l
             time_t now, double tick, cui_color fg, cui_color muted, cui_color accent,
             cui_color ink, cui_color card, cui_color outline)
 {
+	const float scale = f->font->scale;
 	cui_rect body = shell_panel_body(f->config, p);
 	float x = body.x, y = body.y, w = body.w;
-	float small = MAX(9, f->size - 1);
-	float radius = f->config->panelradius;
-	float time_width = textwidth(f, "00:00", f->size, mono) + 2;
-	glyph(f, 110, x+18, y+20, 20, ActClock, accent);
-	label(f, 111, (cui_rect){x+47, y+10, w-156, 39}, "World clock", fg,
-	      f->size+5, medium, CUI_ALIGN_START);
+	float small = MAX(9*scale, f->size - scale);
+	float radius = f->config->panelradius * scale;
+	float time_width = textwidth(f, "00:00", f->size, mono) + 2*scale;
+	glyph(f, 110, x+18*scale, y+20*scale, 20*scale, ActClock, accent);
+	label(f, 111, (cui_rect){x+47*scale, y+10*scale, w-156*scale, 39*scale}, "World clock", fg,
+	      f->size+5*scale, medium, CUI_ALIGN_START);
 	if (f->config->nzones+1 > p->zone_rows) {
-		button(f, 120, (cui_rect){x+w-96, y+12, 36, 36}, "", ActZonePrevious, card, fg, 18);
-		button(f, 130, (cui_rect){x+w-53, y+12, 36, 36}, "", ActZoneNext, card, fg, 18);
+		button(f, 120, (cui_rect){x+w-96*scale, y+12*scale, 36*scale, 36*scale}, "", ActZonePrevious, card, fg, 18*scale);
+		button(f, 130, (cui_rect){x+w-53*scale, y+12*scale, 36*scale, 36*scale}, "", ActZoneNext, card, fg, 18*scale);
 	}
+	int header = config_px(f->config, ClockHeader), zone = config_px(f->config, ClockZone);
 	int first = MIN(p->zone_start, MAX(0, f->config->nzones+1-p->zone_rows));
 	for (int row = 0; row < p->zone_rows && first+row <= f->config->nzones; ++row) {
 		int i = first+row;
-		float yy = y+ClockHeader+row*ClockZone;
+		float yy = y+header+row*zone;
 		struct tm zoned = *local;
 		const char *name = "Local time";
 		if (i) {
@@ -2153,29 +2208,29 @@ world_clock(Frame *f, ShellPanel *p, const ShellTimer *timer, const struct tm *l
 		char time[32], weekday[24];
 		strftime(time, sizeof time, "%H:%M", &zoned);
 		strftime(weekday, sizeof weekday, "%a", &zoned);
-		box(f, 150+row*4, (cui_rect){x+17, yy, w-34, 36}, radius, card, transparent, 0, 0);
-		label(f, 151+row*4, (cui_rect){x+27, yy, w-116-time_width, 36}, name, fg,
+		box(f, 150+row*4, (cui_rect){x+17*scale, yy, w-34*scale, 36*scale}, radius, card, transparent, 0, 0);
+		label(f, 151+row*4, (cui_rect){x+27*scale, yy, w-116*scale-time_width, 36*scale}, name, fg,
 		      f->size, i ? regular : medium, CUI_ALIGN_START);
-		label(f, 152+row*4, (cui_rect){x+w-83-time_width, yy, 46, 36}, weekday, muted,
+		label(f, 152+row*4, (cui_rect){x+w-83*scale-time_width, yy, 46*scale, 36*scale}, weekday, muted,
 		      small, regular, CUI_ALIGN_END);
-		label(f, 153+row*4, (cui_rect){x+w-27-time_width, yy, time_width, 36}, time, i ? fg : accent,
+		label(f, 153+row*4, (cui_rect){x+w-27*scale-time_width, yy, time_width, 36*scale}, time, i ? fg : accent,
 		      f->size, mono, CUI_ALIGN_END);
 		if (!i)
-			hit(f, (cui_rect){x+17, yy, w-34, 36}, ActCopyTime, 0);
+			hit(f, (cui_rect){x+17*scale, yy, w-34*scale, 36*scale}, ActCopyTime, 0);
 	}
-	float fold = y + ClockHeader + p->zone_rows*ClockZone;
-	cui_rect disclosure = {x+17, fold+5, w-34, 32};
-	box(f, 300, (cui_rect){x+17, fold, w-34, 1}, 0, outline, transparent, 0, 0);
+	float fold = y + header + p->zone_rows*zone;
+	cui_rect disclosure = {x+17*scale, fold+5*scale, w-34*scale, 32*scale};
+	box(f, 300, (cui_rect){x+17*scale, fold, w-34*scale, scale}, 0, outline, transparent, 0, 0);
 	if (inside(disclosure, f->hover_x, f->hover_y))
 		box(f, 301, disclosure, radius, card, transparent, 0, 0);
-	label(f, 302, (cui_rect){x+24, fold+5, 82, 32}, "Timer", fg, f->size, medium, CUI_ALIGN_START);
-	glyph(f, 303, x+w-40, fold+13, 15, p->timer_open ? ActTimerFoldOpen : ActTimerToggle, accent);
+	label(f, 302, (cui_rect){x+24*scale, fold+5*scale, 82*scale, 32*scale}, "Timer", fg, f->size, medium, CUI_ALIGN_START);
+	glyph(f, 303, x+w-40*scale, fold+13*scale, 15*scale, p->timer_open ? ActTimerFoldOpen : ActTimerToggle, accent);
 	hit(f, disclosure, ActTimerToggle, 0);
 	if (timer->active) {
 		int seconds = MAX(0, ceil(shell_timer_remaining(timer, now, tick)));
 		char remaining[32];
 		snprintf(remaining, sizeof remaining, "%02d:%02d:%02d", seconds/3600, seconds/60%60, seconds%60);
-		label(f, 304, (cui_rect){x+103, fold+5, w-151, 32}, remaining, accent,
+		label(f, 304, (cui_rect){x+103*scale, fold+5*scale, w-151*scale, 32*scale}, remaining, accent,
 		      f->size, mono, CUI_ALIGN_END);
 	}
 	p->preset_area = (cui_rect){0};
@@ -2183,28 +2238,28 @@ world_clock(Frame *f, ShellPanel *p, const ShellTimer *timer, const struct tm *l
 	if (!p->timer_open)
 		return;
 	if (timer->active) {
-		label(f, 309, (cui_rect){x+24, fold+43, w-145, 33}, *timer->message ? timer->message : "Alert scheduled",
+		label(f, 309, (cui_rect){x+24*scale, fold+43*scale, w-145*scale, 33*scale}, *timer->message ? timer->message : "Alert scheduled",
 		      *timer->message ? fg : muted, small, regular, CUI_ALIGN_START);
-		button(f, 320, (cui_rect){x+w-103, fold+43, 86, 33}, "Cancel", ActTimerCancel, card, fg, 0);
+		button(f, 320, (cui_rect){x+w-103*scale, fold+43*scale, 86*scale, 33*scale}, "Cancel", ActTimerCancel, card, fg, 0);
 		return;
 	}
-	float left = x+17, right = x+w-17, inner = right-left, gap = 14;
+	float left = x+17*scale, right = x+w-17*scale, inner = right-left, gap = 14*scale;
 	float bw = (inner-gap)/2;
-	button(f, 330, (cui_rect){left, fold+42, bw, 32}, "Alert me in", ActIn,
+	button(f, 330, (cui_rect){left, fold+42*scale, bw, 32*scale}, "Alert me in", ActIn,
 	       p->at ? card : accent, p->at ? fg : ink, 0);
-	button(f, 340, (cui_rect){left+bw+gap, fold+42, bw, 32}, "Alert me at", ActAt,
+	button(f, 340, (cui_rect){left+bw+gap, fold+42*scale, bw, 32*scale}, "Alert me at", ActAt,
 	       p->at ? accent : card, p->at ? ink : fg, 0);
-	float input_width = MIN(172, (inner-gap)*0.43f);
-	timer_field(f, 350, (cui_rect){left, fold+83, input_width, 34}, p->input,
+	float input_width = MIN(172*scale, (inner-gap)*0.43f);
+	timer_field(f, 350, (cui_rect){left, fold+83*scale, input_width, 34*scale}, p->input,
 	            p->at ? "HH:MM" : "Min / HH:MM:SS", !p->message_focus, p->cursor,
 	            ActTimerInput, mono, fg, muted, accent, card, outline);
-	timer_field(f, 354, (cui_rect){left+input_width+gap, fold+83, inner-input_width-gap, 34}, p->message,
+	timer_field(f, 354, (cui_rect){left+input_width+gap, fold+83*scale, inner-input_width-gap, 34*scale}, p->message,
 	            "Message (optional)", p->message_focus, p->message_cursor,
 	            ActTimerMessage, regular, fg, muted, accent, card, outline);
-	timer_presets(f, p, (cui_rect){left, fold+126, inner-74, 31}, now, local, fg, accent, card);
-	button(f, 360, (cui_rect){right-64, fold+126, 64, 31}, "Set", ActTimerSet, accent, ink, 0);
+	timer_presets(f, p, (cui_rect){left, fold+126*scale, inner-74*scale, 31*scale}, now, local, fg, accent, card);
+	button(f, 360, (cui_rect){right-64*scale, fold+126*scale, 64*scale, 31*scale}, "Set", ActTimerSet, accent, ink, 0);
 	if (p->timer_error[0])
-		label(f, 370, (cui_rect){left, fold+162, inner, 21}, p->timer_error,
+		label(f, 370, (cui_rect){left, fold+162*scale, inner, 21*scale}, p->timer_error,
 		      f->config->palette[SchemeUrg][ColBg], small, regular, CUI_ALIGN_START);
 }
 
@@ -2212,40 +2267,41 @@ static void
 palette(Frame *f, const ShellPanel *p, const ShellEntry *entries, int count,
         cui_color fg, cui_color muted, cui_color accent, cui_color ink, cui_color card, cui_color outline)
 {
+	const float scale = f->font->scale;
 	float x = p->pad, y = p->pad, w = p->width, h = p->height;
-	box(f, 110, (cui_rect){x+15, y+15, w-30, 44}, f->config->panelradius, card, alpha(accent, 170), 1, 0);
-	hit(f, (cui_rect){x+15, y+15, w-30, 44}, ActPaletteInput, 0);
-	glyph(f, 111, x+28, y+29, 16, ActPalette, accent);
-	label(f, 112, (cui_rect){x+53, y+15, w-82, 44},
+	box(f, 110, (cui_rect){x+15*scale, y+15*scale, w-30*scale, 44*scale}, f->config->panelradius * scale, card, alpha(accent, 170), 1, 0);
+	hit(f, (cui_rect){x+15*scale, y+15*scale, w-30*scale, 44*scale}, ActPaletteInput, 0);
+	glyph(f, 111, x+28*scale, y+29*scale, 16*scale, ActPalette, accent);
+	label(f, 112, (cui_rect){x+53*scale, y+15*scale, w-82*scale, 44*scale},
 	      p->input[0] ? p->input : "Find a window, tag, or layout…",
-	      p->input[0] ? fg : muted, f->size+1, medium, CUI_ALIGN_START);
+	      p->input[0] ? fg : muted, f->size+scale, medium, CUI_ALIGN_START);
 	if (p->input[0]) {
-		float caret = textwidth(f, p->input, f->size+1, medium);
-		if (caret < w-84)
-			box(f, 114, (cui_rect){x+54+caret, y+27, 1, 20}, 0, accent, transparent, 0, 0);
+		float caret = textwidth(f, p->input, f->size+scale, medium);
+		if (caret < w-84*scale)
+			box(f, 114, (cui_rect){x+54*scale+caret, y+27*scale, scale, 20*scale}, 0, accent, transparent, 0, 0);
 	}
-	int rows = MAX(1, MIN(8, ((int)h-107)/38));
+	int rows = MAX(1, MIN(8, (int)((h-107*scale)/(38*scale))));
 	int first = MIN(MAX(0, p->selected-rows+1), MAX(0, count-rows));
 	if (!count)
-		label(f, 113, (cui_rect){x+18, y+74, w-36, 60}, "No matching commands",
+		label(f, 113, (cui_rect){x+18*scale, y+74*scale, w-36*scale, 60*scale}, "No matching commands",
 		      muted, f->size, regular, CUI_ALIGN_CENTER);
 	for (int row = 0; row < rows && first+row < count; ++row) {
 		int i = first+row;
-		float yy = y+69+row*38;
-		cui_rect r = {x+15, yy, w-30, 36};
+		float yy = y+(69+row*38)*scale;
+		cui_rect r = {x+15*scale, yy, w-30*scale, 36*scale};
 		int active = i == p->selected;
 		if (active || inside(r, f->hover_x, f->hover_y))
-			box(f, 150+row*4, r, f->config->panelradius, active ? accent : card, transparent, 0, 0);
-		float detail = MIN(w/3, textwidth(f, entries[i].detail, f->size-1, regular) + 12);
-		label(f, 151+row*4, (cui_rect){x+26, yy, w-53-detail, 36}, entries[i].label,
+			box(f, 150+row*4, r, f->config->panelradius * scale, active ? accent : card, transparent, 0, 0);
+		float detail = MIN(w/3, textwidth(f, entries[i].detail, f->size-scale, regular) + 12*scale);
+		label(f, 151+row*4, (cui_rect){x+26*scale, yy, w-53*scale-detail, 36*scale}, entries[i].label,
 		      active ? ink : fg, f->size, medium, CUI_ALIGN_START);
-		label(f, 152+row*4, (cui_rect){x+w-26-detail, yy, detail, 36}, entries[i].detail,
-		      active ? ink : muted, f->size-1, regular, CUI_ALIGN_END);
+		label(f, 152+row*4, (cui_rect){x+w-26*scale-detail, yy, detail, 36*scale}, entries[i].detail,
+		      active ? ink : muted, f->size-scale, regular, CUI_ALIGN_END);
 		hit(f, r, ActChoose, i);
 	}
-	box(f, 200, (cui_rect){x+15, y+h-35, w-30, 1}, 0, outline, transparent, 0, 0);
-	label(f, 201, (cui_rect){x+17, y+h-33, w-34, 29}, "↑ ↓  Navigate     ↵  Select     Esc  Close",
-	      muted, f->size-2, mono, CUI_ALIGN_START);
+	box(f, 200, (cui_rect){x+15*scale, y+h-35*scale, w-30*scale, scale}, 0, outline, transparent, 0, 0);
+	label(f, 201, (cui_rect){x+17*scale, y+h-33*scale, w-34*scale, 29*scale}, "↑ ↓  Navigate     ↵  Select     Esc  Close",
+	      muted, f->size-2*scale, mono, CUI_ALIGN_START);
 }
 
 static void
@@ -2260,6 +2316,7 @@ static void
 control_row(Frame *f, ShellPanel *p, const Controls *controls, enum Control kind, cui_rect row,
             cui_color fg, cui_color bg, cui_color muted, cui_color accent)
 {
+	const float scale = f->font->scale;
 	const ControlReading *data = &controls->reading[kind];
 	ShellControlSlider *slider = &p->sliders[kind];
 	int id = kind == ControlInput ? 150 : 110;
@@ -2269,17 +2326,17 @@ control_row(Frame *f, ShellPanel *p, const Controls *controls, enum Control kind
 	int adjustable = data->available && data->adjustable && floor < 100;
 	const char *name = kind == ControlVolume ? "Output" : control_name[kind];
 	float x = row.x, y = row.y, w = row.w;
-	float track_y = y + MIN(52, row.h-53);
-	cui_rect track = {x+17, track_y, w-34, 28};
+	float track_y = y + MIN(52*scale, row.h-53*scale);
+	cui_rect track = {x+17*scale, track_y, w-34*scale, 28*scale};
 	int bounded = MAX(floor, MIN(100, value));
 	cui_theme theme = cui_theme_dark();
-	theme.radius = 4;
+	theme.radius = 4*scale;
 	cui_begin_absolute_box(f->ui, id+3, (cui_box){.width = track.w, .height = track.h}, track);
 	cui_slider_events(f->ui, id+4, &theme, cui_string(battery ? "Charging limit" : name),
 	                  bounded, &slider->state,
 	                  (cui_slider_options){.minimum = floor, .maximum = 100, .step = 1,
 	                                       .disabled = !adjustable},
-	                  (cui_slider_style_options){.width = track.w, .track_height = 7, .hit_height = track.h,
+	                  (cui_slider_style_options){.width = track.w, .track_height = 7*scale, .hit_height = track.h,
 	                                             .hide_label = true, .custom_colors = true,
 	                                             .track_color = alpha(fg, 36), .fill_color = accent},
 	                  (cui_component_slider_handler){request_control, slider});
@@ -2289,15 +2346,15 @@ control_row(Frame *f, ShellPanel *p, const Controls *controls, enum Control kind
 	if (adjustable) {
 		hit(f, track, ActControlTrack, kind);
 		float xx = track.x + track.w * (MAX(floor, shown)-floor) / (100-floor);
-		box(f, id+5, (cui_rect){xx-5, track.y+9, 10, 10}, 5, fg, bg, 1, 0);
+		box(f, id+5, (cui_rect){xx-5*scale, track.y+9*scale, 10*scale, 10*scale}, 5*scale, fg, bg, 1, 0);
 	}
 	int level = battery ? data->level : shown;
-	level_icon(f, id+20, (cui_rect){x+15, y+16, 22, 22}, kind, data, level, fg, bg, accent);
-	label(f, id+1, (cui_rect){x+45, y+12, w-105, 30}, name, fg, f->size, medium, CUI_ALIGN_START);
+	level_icon(f, id+20, (cui_rect){x+15*scale, y+16*scale, 22*scale, 22*scale}, kind, data, level, fg, bg, accent);
+	label(f, id+1, (cui_rect){x+45*scale, y+12*scale, w-105*scale, 30*scale}, name, fg, f->size, medium, CUI_ALIGN_START);
 	char text[18] = "–";
 	if (data->available)
 		snprintf(text, sizeof text, "%d%%", level);
-	label(f, id+2, (cui_rect){x+w-76, y+12, 59, 30}, text,
+	label(f, id+2, (cui_rect){x+w-76*scale, y+12*scale, 59*scale, 30*scale}, text,
 	      data->available ? control_color(f->config, kind, level, accent) : muted,
 	      f->size, mono, CUI_ALIGN_END);
 	char status[80] = "";
@@ -2321,13 +2378,13 @@ control_row(Frame *f, ShellPanel *p, const Controls *controls, enum Control kind
 	}
 	else if (data->muted)
 		snprintf(status, sizeof status, "Muted");
-	label(f, id+6, (cui_rect){x+17, track.y+track.h, w-34, 22}, status, muted,
-	      MAX(11, f->size-4), regular, CUI_ALIGN_START);
-	if (battery && data->limit >= 0 && row.h >= 130) {
+	label(f, id+6, (cui_rect){x+17*scale, track.y+track.h, w-34*scale, 22*scale}, status, muted,
+	      MAX(11*scale, f->size-4*scale), regular, CUI_ALIGN_START);
+	if (battery && data->limit >= 0 && row.h >= 130*scale) {
 		char limit[40];
 		snprintf(limit, sizeof limit, "Charge limit %d%%", shown);
-		label(f, id+7, (cui_rect){x+17, track.y+track.h+19, w-34, 21}, limit, muted,
-		      MAX(10, f->size-5), regular, CUI_ALIGN_START);
+		label(f, id+7, (cui_rect){x+17*scale, track.y+track.h+19*scale, w-34*scale, 21*scale}, limit, muted,
+		      MAX(10*scale, f->size-5*scale), regular, CUI_ALIGN_START);
 	}
 }
 
@@ -2355,7 +2412,8 @@ shell_panel_draw(const ShellHost *host, const ShellFont *font, unsigned revision
 		cui_rect output = {body.x, body.y, body.w, floorf(body.h / 2)};
 		cui_rect input = {body.x, body.y+output.h, body.w, body.h-output.h};
 		control_row(&f, p, controls, ControlVolume, output, fg, bg, muted, accent);
-		box(&f, 145, (cui_rect){body.x+17, input.y, body.w-34, 1}, 0, outline, transparent, 0, 0);
+		float scale = font->scale;
+		box(&f, 145, (cui_rect){body.x+17*scale, input.y, body.w-34*scale, scale}, 0, outline, transparent, 0, 0);
 		control_row(&f, p, controls, ControlInput, input, fg, bg, muted, accent);
 	} else if (control >= 0) {
 		control_row(&f, p, controls, control, body, fg, bg, muted, accent);
@@ -2376,7 +2434,7 @@ shell_panel_draw(const ShellHost *host, const ShellFont *font, unsigned revision
 		XMoveResizeWindow(host->dpy, p->win, p->window_x, p->window_y + p->offset_y, w, h);
 		p->window_height = h;
 	}
-	present(host, &p->surface, p->win, &body, c->panelradius, p->pad);
+	present(host, &p->surface, p->win, &body, config_px(c, c->panelradius), p->pad);
 	if (reshape)
 		XUngrabServer(host->dpy);
 	p->nhits = f.nhits;

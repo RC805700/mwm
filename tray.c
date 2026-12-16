@@ -108,6 +108,9 @@ read_config(Tray *tray)
 	gboolean command_changed = strcmp(tray->config.undocked_command, next.undocked_command) != 0;
 	gboolean backlight_changed = strcmp(tray->config.backlight_device, next.backlight_device) ||
 	                             tray->config.brightness_min != next.brightness_min;
+	float scale_change = config_scale(&next) / config_scale(&tray->config);
+	win->detail_scroll = roundf(win->detail_scroll * scale_change);
+	win->detail_bounds.h *= scale_change;
 	tray->config = next;
 	win->font = font;
 	++win->revision;
@@ -134,8 +137,8 @@ make_icon(Tray *tray)
 		.event_mask = ExposureMask | ButtonPressMask | EnterWindowMask | LeaveWindowMask | StructureNotifyMask,
 		.cursor = win->cursors[TrayCursorHand],
 	};
-	win->icon_w = win->icon_h = 24;
-	win->icon = XCreateWindow(h->dpy, h->root, 0, 0, 24, 24, 0, h->depth, InputOutput, h->visual,
+	win->icon_w = win->icon_h = config_px(&tray->config, 24);
+	win->icon = XCreateWindow(h->dpy, h->root, 0, 0, win->icon_w, win->icon_h, 0, h->depth, InputOutput, h->visual,
 	                          CWOverrideRedirect | CWBackPixel | CWBorderPixel | CWColormap | CWEventMask | CWCursor,
 	                          &attrs);
 	set_class(h->dpy, win->icon, applets[tray->kind].icon_class, win->title);
@@ -276,20 +279,21 @@ size_panel(Tray *tray)
 		x = y = 0;
 	cui_rect m = monitor_at(w, x, y);
 	w->direction = !anchored || y < m.y+m.h/2 ? 1 : -1;
-	int edge = 8;
-	w->pad = shell_popup_padding(&w->host, &tray->config);
-	w->width = MAX(1, MIN(tray->config.applet_width, m.w-2*(edge+w->pad)));
+	const Config *c = &tray->config;
+	int edge = config_px(c, 8), separation = config_px(c, 9);
+	w->pad = shell_popup_padding(&w->host, c);
+	w->width = MAX(1, MIN(config_px(c, c->applet_width), m.w-2*(edge+w->pad)));
 	int available = m.h - 2*(edge+w->pad);
-	int dock_y = w->direction > 0 ? y+w->icon_h+9 : y-9;
+	int dock_y = w->direction > 0 ? y+w->icon_h+separation : y-separation;
 	if (anchored) {
 		int remaining = w->direction > 0 ? m.y+m.h-dock_y-edge : dock_y-m.y-edge;
 		available = MIN(available, remaining-w->pad);
 	}
 	w->height = tray_ui_height(tray, MAX(1, available));
-	w->x = CLAMP(x-w->width+28, m.x+edge, MAX(m.x+edge, m.x+m.w-edge-w->width))-w->pad;
+	w->x = CLAMP(x-w->width+config_px(c, 28), m.x+edge, MAX(m.x+edge, m.x+m.w-edge-w->width))-w->pad;
 	w->y = anchored ? dock_y-w->pad - (w->direction < 0 ? w->height : 0)
 	       : CLAMP(y-w->height/3, m.y+edge, MAX(m.y+edge, m.y+m.h-edge-w->height))-w->pad;
-	shell_popup_entrance(&tray->config, w->opened, shell_seconds(), w->direction, &w->offset_y);
+	shell_popup_entrance(c, w->opened, shell_seconds(), w->direction, &w->offset_y);
 }
 
 static gboolean
@@ -655,7 +659,8 @@ panel_key(Tray *tray, XKeyEvent *event)
 		} else if (key == XK_Delete) {
 			tray_action(tray, TrayForget, expanded->id);
 		} else if (key == XK_Up || key == XK_Down || key == XK_Page_Up || key == XK_Page_Down) {
-			int delta = key == XK_Up ? -40 : key == XK_Down ? 40 :
+			int step = config_px(&tray->config, 40);
+			int delta = key == XK_Up ? -step : key == XK_Down ? step :
 			            key == XK_Page_Up ? -w->detail_viewport : w->detail_viewport;
 			detail_scroll(tray, delta);
 		}
@@ -737,7 +742,7 @@ panel_click(Tray *tray, XButtonEvent *event)
 		if (tray->answer)
 			w->field_scroll += delta;
 		else if (tray_expanded(tray))
-			detail_scroll(tray, 40*delta);
+			detail_scroll(tray, config_px(&tray->config, 40)*delta);
 		else {
 			w->scroll += delta;
 			w->selected = -1;
@@ -840,8 +845,9 @@ window_events(gint fd, GIOCondition condition, gpointer data)
 				v->dock_sent = 0;
 			}
 			dock(tray);
-		} else if (event.type == PropertyNotify && event.xproperty.state == PropertyNewValue && window == v->host.root &&
-		           (event.xproperty.atom == v->config_serial || event.xproperty.atom == XA_RESOURCE_MANAGER)) {
+		} else if (event.type == PropertyNotify && window == v->host.root &&
+		           (event.xproperty.atom == XA_RESOURCE_MANAGER ||
+		            (event.xproperty.atom == v->config_serial && event.xproperty.state == PropertyNewValue))) {
 			read_config(tray);
 		} else if (event.type == PropertyNotify && window == v->manager && event.xproperty.atom == v->colors) {
 			tray_palette(tray);

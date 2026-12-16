@@ -39,7 +39,7 @@ static const char *glyphs[GlyphCount] = {
 };
 
 static void
-glyph(TrayWindow *win, cui_context *ui, int id, int x, int y, int size, int which, cui_color color)
+glyph(TrayWindow *win, cui_context *ui, int id, float x, float y, float size, int which, cui_color color)
 {
 	cui_icon_state *state = &win->glyphs[which];
 	if (!state->internal) {
@@ -83,7 +83,7 @@ main_icon(const Tray *tray)
 }
 
 static void
-box(cui_context *ui, int id, cui_rect r, int radius, cui_color fill, cui_color edge, int stroke)
+box(cui_context *ui, int id, cui_rect r, float radius, cui_color fill, cui_color edge, float stroke)
 {
 	if (r.w < 1 || r.h < 1)
 		return;
@@ -96,6 +96,7 @@ void
 tray_ui_icon(Tray *tray)
 {
 	TrayWindow *win = tray->window;
+	const float scale = win->font.scale;
 	ShellHost *h = &win->host;
 	int w = win->icon_w, height = win->icon_h;
 	if (!win->icon || !shell_surface_begin(h, &win->font, win->revision, &win->icon_surface, win->icon, w, height, 0))
@@ -114,13 +115,13 @@ tray_ui_icon(Tray *tray)
 	if (win->icon_hover || win->panel) {
 		cui_color hover = win->accent;
 		hover.a = 27;
-		box(ui, 11, (cui_rect){0, 0, w, height}, tray->config.tagradius, hover, transparent, 0);
+		box(ui, 11, (cui_rect){0, 0, w, height}, config_px(&tray->config, tray->config.tagradius), hover, transparent, 0);
 	}
-	int size = MIN(22, MIN(w, height) - 2);
+	int size = MIN(config_px(&tray->config, 22), MIN(w, height) - config_px(&tray->config, 2));
 	if (size > 0)
 		glyph(win, ui, 30, (w-size)/2, (height-size)/2, size, main_icon(tray), icon);
-	if (tray->kind == TrayNotifications && tray->unread && size > 7)
-		box(ui, 31, (cui_rect){(w+size)/2-5, (height-size)/2, 5, 5}, 3, win->accent, bg, 1);
+	if (tray->kind == TrayNotifications && tray->unread && size > 7*scale)
+		box(ui, 31, (cui_rect){(w+size)/2-5*scale, (height-size)/2, 5*scale, 5*scale}, 3*scale, win->accent, bg, scale);
 	shell_surface_draw(h, &win->icon_surface, win->icon, NULL, 0, 0);
 }
 
@@ -181,33 +182,37 @@ int
 tray_ui_height(Tray *tray, int available)
 {
 	TrayWindow *win = tray->window;
+	const Config *c = &tray->config;
+	int row_height = config_px(c, RowSpacing);
 	if (tray->answer) {
 		win->visible_rows = 0;
-		int chrome = 120 + (tray->message && *tray->message ? 26 : 0);
-		win->fields_visible = MIN(tray->prompt.count, MAX(1, (available-chrome)/56));
+		int chrome = config_px(c, 120 + (tray->message && *tray->message ? 26 : 0));
+		int field_height = config_px(c, 56);
+		win->fields_visible = MIN(tray->prompt.count, MAX(1, (available-chrome)/field_height));
 		win->field_scroll = CLAMP(win->field_scroll, 0, MAX(0, tray->prompt.count-win->fields_visible));
-		return MIN(available, chrome + 56*win->fields_visible);
+		return MIN(available, chrome + field_height*win->fields_visible);
 	}
 	if (tray->kind == TrayNotifications) {
-		int chrome = NotifyHeader+NotifyToolbar+NotifyFooter;
-		int rows = MAX(0, (available-chrome)/NotifyRow);
+		int chrome = config_px(c, NotifyHeader) + config_px(c, NotifyToolbar) + config_px(c, NotifyFooter);
+		int notification_height = config_px(c, NotifyRow);
+		int rows = MAX(0, (available-chrome)/notification_height);
 		win->visible_rows = MIN(MIN(rows, tray->config.applet_rows), (int)tray->rows->len);
-		int content = tray_expanded(tray) ? CLAMP((int)ceilf(win->detail_bounds.h)+4, NotifyRow, 4*NotifyRow)
-		                                  : MAX(1, win->visible_rows)*NotifyRow;
+		int content = tray_expanded(tray) ? CLAMP((int)ceilf(win->detail_bounds.h)+config_px(c, 4), notification_height, 4*notification_height)
+		                                  : MAX(1, win->visible_rows)*notification_height;
 		return MIN(available, chrome+content);
 	}
 	if (tray->kind == TrayDisplays) {
-		int chrome = DisplayHeader + DisplayFooter + (display_toolbar(tray) ? DisplayToolbar : 0);
+		int chrome = config_px(c, DisplayHeader) + config_px(c, DisplayFooter) + (display_toolbar(tray) ? config_px(c, DisplayToolbar) : 0);
 		int content = brightness_count(tray);
 		if (tray->available && !tray->display_remaining)
 			content += MAX(1, tray_row_count(tray));
-		win->visible_rows = MIN(MIN(MAX(0, (available-chrome)/RowSpacing), tray->config.applet_rows), content);
-		return MIN(available, chrome + win->visible_rows * RowSpacing);
+		win->visible_rows = MIN(MIN(MAX(0, (available-chrome)/row_height), tray->config.applet_rows), content);
+		return MIN(available, chrome + win->visible_rows * row_height);
 	}
-	int toolbar = tray->kind == TrayWifi ? 75 : 41;
-	int rows = MAX(1, (available-Header-Footer-toolbar)/RowSpacing);
+	int chrome = config_px(c, Header) + config_px(c, Footer) + config_px(c, tray->kind == TrayWifi ? 75 : 41);
+	int rows = MAX(1, (available-chrome)/row_height);
 	win->visible_rows = MIN(MIN(rows, tray->config.applet_rows), MAX(1, tray_row_count(tray)));
-	return MIN(available, Header + toolbar + win->visible_rows*RowSpacing + Footer);
+	return MIN(available, chrome + win->visible_rows*row_height);
 }
 
 typedef struct {
@@ -215,7 +220,7 @@ typedef struct {
 	cui_context *ui;
 	cui_color fg, bg, accent, muted, line, card, ink, danger, success;
 	float size;
-	int radius;
+	float radius;
 } Drawing;
 
 static void
@@ -244,12 +249,13 @@ static void
 button(Drawing *d, int id, cui_rect rect, const char *label, enum TrayHitKind kind, int value,
        gboolean primary, gboolean enabled)
 {
+	const float scale = d->win->font.scale;
 	cui_color fill = primary ? d->accent : d->card;
 	if (enabled && inside(rect, d->win->hover_x, d->win->hover_y))
 		fill = cui_color_mix_oklab(fill, d->fg, 0.16f);
-	box(d->ui, id, rect, d->radius, fill, primary ? transparent : d->line, primary ? 0 : 1);
-	text_at(d, id+1, (cui_rect){rect.x+5, rect.y, rect.w-10, rect.h}, label,
-	        !enabled ? d->muted : primary ? d->ink : d->fg, d->size-3, medium, CUI_ALIGN_CENTER);
+	box(d->ui, id, rect, d->radius, fill, primary ? transparent : d->line, primary ? 0 : scale);
+	text_at(d, id+1, (cui_rect){rect.x+5*scale, rect.y, rect.w-10*scale, rect.h}, label,
+	        !enabled ? d->muted : primary ? d->ink : d->fg, d->size-3*scale, medium, CUI_ALIGN_CENTER);
 	if (enabled)
 		hit(d, rect, kind, value, NULL);
 }
@@ -257,11 +263,12 @@ button(Drawing *d, int id, cui_rect rect, const char *label, enum TrayHitKind ki
 static void
 list_row(Drawing *d, TrayEntry *entry, int id, int index, cui_rect r, gboolean enabled)
 {
+	const float scale = d->win->font.scale;
 	gboolean hover = inside(r, d->win->hover_x, d->win->hover_y) || index == d->win->selected;
 	cui_color fill = d->card;
 	if (hover || entry->active)
 		fill = cui_color_mix_oklab(d->bg, d->accent, hover ? 0.21f : 0.12f);
-	box(d->ui, id, r, d->radius, fill, entry->active ? d->line : transparent, entry->active);
+	box(d->ui, id, r, d->radius, fill, entry->active ? d->line : transparent, entry->active ? scale : 0);
 	static const int entry_icons[] = {
 		[TrayDevice] = GlyphDevice, [TrayVpn] = GlyphVpn, [TrayHeadphones] = GlyphHeadphones,
 		[TrayKeyboard] = GlyphKeyboard, [TrayMouse] = GlyphMouse, [TrayComputer] = GlyphComputer,
@@ -270,24 +277,24 @@ list_row(Drawing *d, TrayEntry *entry, int id, int index, cui_rect r, gboolean e
 		[TrayDisplayTwoAbove] = GlyphDisplayTwoAbove,
 	};
 	int which = entry->icon == TraySignal ? signal_icon(entry->strength) : entry_icons[entry->icon];
-	glyph(d->win, d->ui, id+1, r.x+9, r.y+9, 20, which, entry->active || hover ? d->accent : d->muted);
+	glyph(d->win, d->ui, id+1, r.x+9*scale, r.y+9*scale, 20*scale, which, entry->active || hover ? d->accent : d->muted);
 	gboolean can_forget = enabled && entry->saved && entry->icon != TrayVpn;
-	int reserve = can_forget ? 34 : 10;
+	float reserve = (can_forget ? 34 : 10) * scale;
 	if (entry->icon == TraySignal && strstr(entry->detail, "Secured")) {
-		glyph(d->win, d->ui, id+2, r.x+r.w-reserve-21, r.y+10, 17, GlyphLock, d->muted);
-		reserve += 22;
+		glyph(d->win, d->ui, id+2, r.x+r.w-reserve-21*scale, r.y+10*scale, 17*scale, GlyphLock, d->muted);
+		reserve += 22*scale;
 	}
-	text_at(d, id+3, (cui_rect){r.x+38, r.y+1, r.w-38-reserve, 21}, entry->label,
-	        d->fg, d->size-2, medium, CUI_ALIGN_START);
-	text_at(d, id+4, (cui_rect){r.x+38, r.y+21, r.w-38-reserve, 16}, entry->detail,
-	        entry->active ? d->success : d->muted, d->size-5, regular, CUI_ALIGN_START);
+	text_at(d, id+3, (cui_rect){r.x+38*scale, r.y+scale, r.w-38*scale-reserve, 21*scale}, entry->label,
+	        d->fg, d->size-2*scale, medium, CUI_ALIGN_START);
+	text_at(d, id+4, (cui_rect){r.x+38*scale, r.y+21*scale, r.w-38*scale-reserve, 16*scale}, entry->detail,
+	        entry->active ? d->success : d->muted, d->size-5*scale, regular, CUI_ALIGN_START);
 	if (enabled)
 		hit(d, r, HitRow, index, entry->id);
 	if (can_forget) {
-		cui_rect forget = {r.x+r.w-32, r.y+6, 26, 26};
+		cui_rect forget = {r.x+r.w-32*scale, r.y+6*scale, 26*scale, 26*scale};
 		if (inside(forget, d->win->hover_x, d->win->hover_y))
 			box(d->ui, id+5, forget, d->radius, d->line, transparent, 0);
-		glyph(d->win, d->ui, id+6, forget.x+5, forget.y+5, 16, GlyphForget, d->muted);
+		glyph(d->win, d->ui, id+6, forget.x+5*scale, forget.y+5*scale, 16*scale, GlyphForget, d->muted);
 		hit(d, forget, HitForget, index, entry->id);
 	}
 }
@@ -295,79 +302,81 @@ list_row(Drawing *d, TrayEntry *entry, int id, int index, cui_rect r, gboolean e
 static void
 list_panel(Tray *tray, Drawing *d, int x, int y, int w)
 {
+	const float scale = d->win->font.scale;
 	TrayWindow *v = d->win;
 	int total = tray_row_count(tray);
 	v->scroll = CLAMP(v->scroll, 0, MAX(0, total-v->visible_rows));
 	v->selected = MIN(v->selected, total-1);
-	box(d->ui, 101, (cui_rect){x, y+13, 40, 40}, d->radius, d->card, d->line, 1);
-	glyph(v, d->ui, 102, x+8, y+21, 24, main_icon(tray), d->accent);
-	text_at(d, 103, (cui_rect){x+52, y+9, w-138, 25}, v->title, d->fg, d->size+1, medium, CUI_ALIGN_START);
-	text_at(d, 104, (cui_rect){x+52, y+34, w-138, 21}, tray->headline,
-	        d->muted, d->size-3, regular, CUI_ALIGN_START);
-	button(d, 105, (cui_rect){x+w-72, y+17, 72, 32}, tray->enabled ? "On" : "Off", HitRadio, 0,
+	box(d->ui, 101, (cui_rect){x, y+13*scale, 40*scale, 40*scale}, d->radius, d->card, d->line, scale);
+	glyph(v, d->ui, 102, x+8*scale, y+21*scale, 24*scale, main_icon(tray), d->accent);
+	text_at(d, 103, (cui_rect){x+52*scale, y+9*scale, w-138*scale, 25*scale}, v->title, d->fg, d->size+scale, medium, CUI_ALIGN_START);
+	text_at(d, 104, (cui_rect){x+52*scale, y+34*scale, w-138*scale, 21*scale}, tray->headline,
+	        d->muted, d->size-3*scale, regular, CUI_ALIGN_START);
+	button(d, 105, (cui_rect){x+w-72*scale, y+17*scale, 72*scale, 32*scale}, tray->enabled ? "On" : "Off", HitRadio, 0,
 	       tray->enabled, tray->available && !tray->busy);
-	text_at(d, 107, (cui_rect){x, y+59, w, 20}, tray->subtitle, d->muted, d->size-4, regular, CUI_ALIGN_START);
-	y += Header;
-	box(d->ui, 108, (cui_rect){x, y-3, w, 1}, 0, d->line, transparent, 0);
+	text_at(d, 107, (cui_rect){x, y+59*scale, w, 20*scale}, tray->subtitle, d->muted, d->size-4*scale, regular, CUI_ALIGN_START);
+	y += config_px(&tray->config, Header);
+	box(d->ui, 108, (cui_rect){x, y-3*scale, w, scale}, 0, d->line, transparent, 0);
 	if (tray->kind == TrayWifi) {
-		button(d, 110, (cui_rect){x, y+3, 72, 28}, "Wi-Fi", HitWifi, 0, !v->tab, TRUE);
-		button(d, 112, (cui_rect){x+78, y+3, 68, 28}, "VPN", HitVpn, 0, v->tab == 1, TRUE);
-		y += 34;
+		button(d, 110, (cui_rect){x, y+3*scale, 72*scale, 28*scale}, "Wi-Fi", HitWifi, 0, !v->tab, TRUE);
+		button(d, 112, (cui_rect){x+78*scale, y+3*scale, 68*scale, 28*scale}, "VPN", HitVpn, 0, v->tab == 1, TRUE);
+		y += config_px(&tray->config, 34);
 	}
 	const char *label = tray->kind == TrayBluetooth ? "Devices" : v->tab ? "Saved VPNs" : "Nearby networks";
-	text_at(d, 120, (cui_rect){x, y+1, w-165, 32}, label, d->fg, d->size-3, medium, CUI_ALIGN_START);
+	text_at(d, 120, (cui_rect){x, y+scale, w-165*scale, 32*scale}, label, d->fg, d->size-3*scale, medium, CUI_ALIGN_START);
 	if (!v->tab) {
 		if (tray->kind == TrayWifi && tray->enabled)
-			button(d, 123, (cui_rect){x+w-160, y+2, 75, 25}, "Hidden", HitHidden, 0, FALSE, !tray->busy);
+			button(d, 123, (cui_rect){x+w-160*scale, y+2*scale, 75*scale, 25*scale}, "Hidden", HitHidden, 0, FALSE, !tray->busy);
 		if (tray->kind == TrayBluetooth && tray->enabled)
-			button(d, 123, (cui_rect){x+w-184, y+2, 99, 25}, tray->discoverable ? "Visible" : "Make visible",
+			button(d, 123, (cui_rect){x+w-184*scale, y+2*scale, 99*scale, 25*scale}, tray->discoverable ? "Visible" : "Make visible",
 			       HitVisible, 0, tray->discoverable, !tray->busy);
 		const char *scan = tray->scanning ? (tray->kind == TrayWifi ? "Scanning" : "Stop") : "Scan";
-		button(d, 126, (cui_rect){x+w-76, y+2, 76, 25}, scan, HitScan, 0, FALSE, tray->can_scan);
+		button(d, 126, (cui_rect){x+w-76*scale, y+2*scale, 76*scale, 25*scale}, scan, HitScan, 0, FALSE, tray->can_scan);
 	}
-	y += 34;
+	y += config_px(&tray->config, 34);
 	for (int i = 0; i < v->visible_rows; ++i) {
 		int index = v->scroll+i;
 		TrayEntry *row = tray_row(tray, index);
 		if (!row)
 			break;
-		list_row(d, row, 200+i*8, index, (cui_rect){x, y+i*RowSpacing, w, 39}, !tray->busy);
+		list_row(d, row, 200+i*8, index, (cui_rect){x, y+i*config_px(&tray->config, RowSpacing), w, 39*scale}, !tray->busy);
 	}
 	if (!total) {
 		const char *empty = !tray->available ? "No adapter available" : v->tab ? "No VPN profiles"
 		                    : !tray->enabled ? "Radio is off" : tray->scanning ? "Searching…"
 		                    : tray->kind == TrayWifi ? "No networks found" : "Scan to find devices";
-		text_at(d, 129, (cui_rect){x, y, w, 38}, empty, d->muted, d->size-3, regular, CUI_ALIGN_CENTER);
+		text_at(d, 129, (cui_rect){x, y, w, 38*scale}, empty, d->muted, d->size-3*scale, regular, CUI_ALIGN_CENTER);
 	}
 	char footer[96] = "";
 	const char *status = tray->message && *tray->message ? tray->message : footer;
 	if (total > v->visible_rows)
 		snprintf(footer, sizeof footer, "%d–%d of %d  ·  Scroll for more", v->scroll+1, v->scroll+v->visible_rows, total);
-	text_at(d, 130, (cui_rect){x, v->pad+v->height-Footer, w, Footer-4}, status,
-	        tray->failed ? d->danger : d->muted, d->size-4, regular, CUI_ALIGN_START);
+	text_at(d, 130, (cui_rect){x, v->pad+v->height-Footer*scale, w, (Footer-4)*scale}, status,
+	        tray->failed ? d->danger : d->muted, d->size-4*scale, regular, CUI_ALIGN_START);
 }
 
 static void
 brightness_slider(Drawing *d, int id, const BrightnessRow *row, cui_rect r)
 {
-	cui_rect track = {r.x+5, r.y+21, MAX(1, r.w-10), 21};
+	float scale = d->win->font.scale;
+	cui_rect track = {r.x+5*scale, r.y+21*scale, MAX(1, r.w-10*scale), 21*scale};
 	gboolean dragging = !g_strcmp0(d->win->brightness_drag, row->id);
 	int value = dragging ? d->win->brightness_preview : row->value;
 	float fraction = CLAMP((float)(value-row->minimum) / MAX(1, 100-row->minimum), 0.0f, 1.0f);
 	char percent[8];
 	snprintf(percent, sizeof percent, "%d%%", CLAMP(value, 0, 100));
-	text_at(d, id, (cui_rect){r.x, r.y, r.w-52, 23}, row->label, d->fg,
-	        d->size-3, medium, CUI_ALIGN_START);
-	text_at(d, id+1, (cui_rect){r.x+r.w-48, r.y, 48, 23}, percent,
-	        d->muted, d->size-4, mono, CUI_ALIGN_END);
-	cui_rect line = {track.x, track.y+8, track.w, 5};
-	box(d->ui, id+2, line, 2.5f, d->line, transparent, 0);
+	text_at(d, id, (cui_rect){r.x, r.y, r.w-52*scale, 23*scale}, row->label, d->fg,
+	        d->size-3*scale, medium, CUI_ALIGN_START);
+	text_at(d, id+1, (cui_rect){r.x+r.w-48*scale, r.y, 48*scale, 23*scale}, percent,
+	        d->muted, d->size-4*scale, mono, CUI_ALIGN_END);
+	cui_rect line = {track.x, track.y+8*scale, track.w, 5*scale};
+	box(d->ui, id+2, line, 2.5f*scale, d->line, transparent, 0);
 	if (fraction > 0)
-		box(d->ui, id+3, (cui_rect){line.x, line.y, line.w*fraction, line.h}, 2.5f,
+		box(d->ui, id+3, (cui_rect){line.x, line.y, line.w*fraction, line.h}, 2.5f*scale,
 		    row->adjustable ? d->accent : d->muted, transparent, 0);
 	if (row->adjustable) {
-		box(d->ui, id+4, (cui_rect){line.x+line.w*fraction-5, line.y-2.5f, 10, 10},
-		    5, d->fg, d->bg, 1);
+		box(d->ui, id+4, (cui_rect){line.x+line.w*fraction-5*scale, line.y-2.5f*scale, 10*scale, 10*scale},
+		    5*scale, d->fg, d->bg, scale);
 		hit(d, track, HitBrightness, row->minimum, row->id);
 	}
 }
@@ -375,30 +384,31 @@ brightness_slider(Drawing *d, int id, const BrightnessRow *row, cui_rect r)
 static void
 displays_panel(Tray *tray, Drawing *d, int x, int y, int w)
 {
+	const float scale = d->win->font.scale;
 	TrayWindow *v = d->win;
-	glyph(v, d->ui, 600, x+8, y+20, 24, GlyphMonitor, d->accent);
-	text_at(d, 601, (cui_rect){x+52, y+9, w-52, 25}, v->title, d->fg, d->size+1, medium, CUI_ALIGN_START);
-	text_at(d, 602, (cui_rect){x+52, y+34, w-52, 21}, tray->headline, d->muted, d->size-3, regular, CUI_ALIGN_START);
-	y += DisplayHeader;
-	box(d->ui, 603, (cui_rect){x, y-5, w, 1}, 0, d->line, transparent, 0);
+	glyph(v, d->ui, 600, x+8*scale, y+20*scale, 24*scale, GlyphMonitor, d->accent);
+	text_at(d, 601, (cui_rect){x+52*scale, y+9*scale, w-52*scale, 25*scale}, v->title, d->fg, d->size+scale, medium, CUI_ALIGN_START);
+	text_at(d, 602, (cui_rect){x+52*scale, y+34*scale, w-52*scale, 21*scale}, tray->headline, d->muted, d->size-3*scale, regular, CUI_ALIGN_START);
+	y += config_px(&tray->config, DisplayHeader);
+	box(d->ui, 603, (cui_rect){x, y-5*scale, w, scale}, 0, d->line, transparent, 0);
 
 	gboolean ready = tray->available && !tray->busy;
-	int half = (w-8)/2;
+	int half = (w-8*scale)/2;
 	if (tray->display_remaining) {
-		button(d, 604, (cui_rect){x, y, half, 31}, "Revert", HitDisplayAction, TrayRevert, FALSE, ready);
-		button(d, 606, (cui_rect){x+half+8, y, w-half-8, 31}, "Keep layout", HitDisplayAction, TrayKeep, TRUE, ready);
+		button(d, 604, (cui_rect){x, y, half, 31*scale}, "Revert", HitDisplayAction, TrayRevert, FALSE, ready);
+		button(d, 606, (cui_rect){x+half+8*scale, y, w-half-8*scale, 31*scale}, "Keep layout", HitDisplayAction, TrayKeep, TRUE, ready);
 	} else if (display_toolbar(tray)) {
 		gboolean mirror = tray->config.display_mirror && tray->display_arrangeable > 1;
 		gboolean identify = tray->config.display_identify && tray->display_count;
 		if (mirror)
-			button(d, 604, (cui_rect){x, y, identify ? half : w, 31},
+			button(d, 604, (cui_rect){x, y, identify ? half : w, 31*scale},
 			       tray->display_mirrored ? "Extend" : "Mirror", HitDisplayAction, TrayMirror, FALSE, ready);
 		if (identify)
-			button(d, 606, (cui_rect){x+(mirror ? half+8 : 0), y, mirror ? w-half-8 : w, 31},
+			button(d, 606, (cui_rect){x+(mirror ? half+8*scale : 0), y, mirror ? w-half-8*scale : w, 31*scale},
 			       "Identify", HitDisplayAction, TrayIdentify, FALSE, ready);
 	}
 	if (display_toolbar(tray))
-		y += DisplayToolbar;
+		y += config_px(&tray->config, DisplayToolbar);
 	int brightness = brightness_count(tray);
 	int presets = tray->available && !tray->display_remaining ? MAX(1, tray_row_count(tray)) : 0;
 	int total = brightness + presets;
@@ -406,7 +416,7 @@ displays_panel(Tray *tray, Drawing *d, int x, int y, int w)
 	for (int i = 0; i < v->visible_rows; ++i) {
 		int index = v->scroll+i;
 		int id = 640+i*8;
-		cui_rect rect = {x, y+i*RowSpacing, w, 39};
+		cui_rect rect = {x, y+i*config_px(&tray->config, RowSpacing), w, 39*scale};
 		BrightnessRow slider;
 		if (brightness_row(tray, index, &slider)) {
 			brightness_slider(d, id, &slider, rect);
@@ -416,7 +426,7 @@ displays_panel(Tray *tray, Drawing *d, int x, int y, int w)
 				list_row(d, row, id, index-brightness, rect, ready);
 			else
 				text_at(d, id, rect, "No presets for these displays", d->muted,
-				        d->size-3, regular, CUI_ALIGN_CENTER);
+				        d->size-3*scale, regular, CUI_ALIGN_CENTER);
 		}
 	}
 	char status[96] = "";
@@ -425,10 +435,10 @@ displays_panel(Tray *tray, Drawing *d, int x, int y, int w)
 	else if (v->visible_rows && total > v->visible_rows)
 		snprintf(status, sizeof status, "%d–%d of %d  ·  Scroll for more", v->scroll+1, v->scroll+v->visible_rows, total);
 	const char *message = tray->message && *tray->message ? tray->message : status;
-	int footer = v->pad+v->height-DisplayFooter;
-	text_at(d, 609, (cui_rect){x, footer, w, 20}, message,
-	        tray->failed ? d->danger : d->muted, d->size-4, regular, CUI_ALIGN_START);
-	button(d, 610, (cui_rect){x, footer+22, w, 31}, "Open Undocked", HitDisplayAction, TrayOpenEditor, FALSE, !tray->busy);
+	int footer = v->pad+v->height-config_px(&tray->config, DisplayFooter);
+	text_at(d, 609, (cui_rect){x, footer, w, 20*scale}, message,
+	        tray->failed ? d->danger : d->muted, d->size-4*scale, regular, CUI_ALIGN_START);
+	button(d, 610, (cui_rect){x, footer+22*scale, w, 31*scale}, "Open Undocked", HitDisplayAction, TrayOpenEditor, FALSE, !tray->busy);
 }
 
 static void
@@ -436,41 +446,43 @@ text_button(Drawing *d, int id, cui_rect rect, const char *label, enum TrayHitKi
 {
 	if (inside(rect, d->win->hover_x, d->win->hover_y))
 		box(d->ui, id, rect, d->radius, d->card, transparent, 0);
-	text_at(d, id+1, rect, label, d->accent, d->size-4, medium, CUI_ALIGN_CENTER);
+	text_at(d, id+1, rect, label, d->accent, d->size-4*d->win->font.scale, medium, CUI_ALIGN_CENTER);
 	hit(d, rect, kind, 0, NULL);
 }
 
 static void
 notification_remove(Drawing *d, int id, cui_rect rect, const char *row)
 {
+	const float scale = d->win->font.scale;
 	gboolean hover = inside(rect, d->win->hover_x, d->win->hover_y);
 	if (hover)
 		box(d->ui, id, rect, d->radius, d->line, transparent, 0);
-	glyph(d->win, d->ui, id+1, rect.x+5, rect.y+5, 14, GlyphClose, hover ? d->fg : d->muted);
+	glyph(d->win, d->ui, id+1, rect.x+5*scale, rect.y+5*scale, 14*scale, GlyphClose, hover ? d->fg : d->muted);
 	hit(d, rect, HitForget, 0, row);
 }
 
 static void
 notification_detail(Drawing *d, TrayEntry *entry, int x, int y, int w)
 {
+	const float scale = d->win->font.scale;
 	TrayWindow *v = d->win;
-	text_button(d, 430, (cui_rect){x, y+2, 58, 25}, "‹ Back", HitBack);
-	notification_remove(d, 433, (cui_rect){x+w-26, y+2, 24, 24}, entry->id);
-	y += NotifyToolbar;
-	int height = MAX(0, v->pad+v->height-13-y);
-	box(d->ui, 435, (cui_rect){x, y, w, height}, d->radius, d->card, d->line, 1);
-	if (height < 20)
+	text_button(d, 430, (cui_rect){x, y+2*scale, 58*scale, 25*scale}, "‹ Back", HitBack);
+	notification_remove(d, 433, (cui_rect){x+w-26*scale, y+2*scale, 24*scale, 24*scale}, entry->id);
+	y += (int)roundf(NotifyToolbar*scale);
+	int height = MAX(0, v->pad+v->height-13*scale-y);
+	box(d->ui, 435, (cui_rect){x, y, w, height}, d->radius, d->card, d->line, scale);
+	if (height <= 18*scale)
 		return;
-	cui_rect clip = {x+12, y+9, w-24, height-18};
+	cui_rect clip = {x+12*scale, y+9*scale, w-24*scale, height-18*scale};
 	v->detail_viewport = clip.h;
 	v->detail_scroll = CLAMP(v->detail_scroll, 0, MAX(0, (int)v->detail_bounds.h-v->detail_viewport));
 	cui_begin_absolute_box(d->ui, 436, (cui_box){.width = clip.w, .height = clip.h, .clip = true,
 	                       .offset_y = -v->detail_scroll}, clip);
-	cui_begin_box(d->ui, 437, (cui_box){.width = clip.w, .gap = 5});
-	cui_text_ex(d->ui, cui_string(entry->detail), d->size-5, d->muted, d->size, mono);
-	cui_text_ex(d->ui, cui_string(entry->label), d->size, d->fg, d->size+4, medium);
+	cui_begin_box(d->ui, 437, (cui_box){.width = clip.w, .gap = 5*scale});
+	cui_text_ex(d->ui, cui_string(entry->detail), d->size-5*scale, d->muted, d->size, mono);
+	cui_text_ex(d->ui, cui_string(entry->label), d->size, d->fg, d->size+4*scale, medium);
 	if (*entry->body)
-		cui_text_ex(d->ui, cui_string(entry->body), d->size-3, d->fg, d->size+3, regular);
+		cui_text_ex(d->ui, cui_string(entry->body), d->size-3*scale, d->fg, d->size+3*scale, regular);
 	cui_end_box(d->ui);
 	cui_end_box(d->ui);
 	cui_track_bounds(d->ui, 437, &v->detail_bounds);
@@ -479,81 +491,83 @@ notification_detail(Drawing *d, TrayEntry *entry, int x, int y, int w)
 static void
 notifications_panel(Tray *tray, Drawing *d, int x, int y, int w)
 {
+	const float scale = d->win->font.scale;
 	TrayWindow *v = d->win;
 	int total = tray->rows->len;
 	v->scroll = CLAMP(v->scroll, 0, MAX(0, total-v->visible_rows));
 	v->selected = MIN(v->selected, total-1);
-	box(d->ui, 400, (cui_rect){x, y+13, 40, 40}, d->radius, d->card, d->line, 1);
-	glyph(v, d->ui, 401, x+8, y+21, 24, main_icon(tray), d->accent);
-	text_at(d, 402, (cui_rect){x+51, y+10, w-123, 25}, v->title, d->fg, d->size+1, medium, CUI_ALIGN_START);
-	text_at(d, 403, (cui_rect){x+51, y+35, w-123, 20}, tray->headline, d->muted, d->size-4, regular, CUI_ALIGN_START);
+	box(d->ui, 400, (cui_rect){x, y+13*scale, 40*scale, 40*scale}, d->radius, d->card, d->line, scale);
+	glyph(v, d->ui, 401, x+8*scale, y+21*scale, 24*scale, main_icon(tray), d->accent);
+	text_at(d, 402, (cui_rect){x+51*scale, y+10*scale, w-123*scale, 25*scale}, v->title, d->fg, d->size+scale, medium, CUI_ALIGN_START);
+	text_at(d, 403, (cui_rect){x+51*scale, y+35*scale, w-123*scale, 20*scale}, tray->headline, d->muted, d->size-4*scale, regular, CUI_ALIGN_START);
 	if (tray->available)
-		button(d, 404, (cui_rect){x+w-61, y+17, 61, 30}, tray->enabled ? "On" : "Off", HitRadio, 0,
+		button(d, 404, (cui_rect){x+w-61*scale, y+17*scale, 61*scale, 30*scale}, tray->enabled ? "On" : "Off", HitRadio, 0,
 		       tray->enabled, !tray->busy);
-	y += NotifyHeader;
-	box(d->ui, 406, (cui_rect){x, y-4, w, 1}, 0, d->line, transparent, 0);
+	y += config_px(&tray->config, NotifyHeader);
+	box(d->ui, 406, (cui_rect){x, y-4*scale, w, scale}, 0, d->line, transparent, 0);
 	TrayEntry *expanded = tray_expanded(tray);
 	if (expanded) {
 		notification_detail(d, expanded, x, y, w);
 		return;
 	}
-	text_at(d, 407, (cui_rect){x, y, w-95, 28}, "Recent", d->fg, d->size-3, medium, CUI_ALIGN_START);
+	text_at(d, 407, (cui_rect){x, y, w-95*scale, 28*scale}, "Recent", d->fg, d->size-3*scale, medium, CUI_ALIGN_START);
 	if (total)
-		text_button(d, 408, (cui_rect){x+w-77, y+1, 77, 25}, "Clear all", HitClear);
-	y += NotifyToolbar;
+		text_button(d, 408, (cui_rect){x+w-77*scale, y+scale, 77*scale, 25*scale}, "Clear all", HitClear);
+	y += config_px(&tray->config, NotifyToolbar);
 	for (int i = 0; i < v->visible_rows; ++i) {
 		int index = v->scroll+i;
 		TrayEntry *row = tray->rows->pdata[index];
 		int id = 500+i*8;
-		cui_rect r = {x, y+i*NotifyRow, w, NotifyRow-6};
+		cui_rect r = {x, y+i*config_px(&tray->config, NotifyRow), w, (NotifyRow-6)*scale};
 		gboolean hover = inside(r, v->hover_x, v->hover_y) || index == v->selected;
 		cui_color fill = hover ? cui_color_mix_oklab(d->bg, d->accent, 0.18f) : d->card;
 		box(d->ui, id, r, d->radius, fill, transparent, 0);
 		if (row->active)
-			box(d->ui, id+1, (cui_rect){r.x+5, r.y+9, 2, r.h-18}, 1, d->danger, transparent, 0);
-		text_at(d, id+2, (cui_rect){r.x+12, r.y+4, w-48, 20}, row->label,
-		        d->fg, d->size-2, medium, CUI_ALIGN_START);
+			box(d->ui, id+1, (cui_rect){r.x+5*scale, r.y+9*scale, 2*scale, r.h-18*scale}, scale, d->danger, transparent, 0);
+		text_at(d, id+2, (cui_rect){r.x+12*scale, r.y+4*scale, w-48*scale, 20*scale}, row->label,
+		        d->fg, d->size-2*scale, medium, CUI_ALIGN_START);
 		g_autofree char *preview = tray_label(row->body);
-		text_at(d, id+3, (cui_rect){r.x+12, r.y+25, w-24, 19}, preview,
-		        d->fg, d->size-4, regular, CUI_ALIGN_START);
-		text_at(d, id+4, (cui_rect){r.x+12, r.y+46, w-24, 16}, row->detail,
-		        d->muted, d->size-5, mono, CUI_ALIGN_START);
+		text_at(d, id+3, (cui_rect){r.x+12*scale, r.y+25*scale, w-24*scale, 19*scale}, preview,
+		        d->fg, d->size-4*scale, regular, CUI_ALIGN_START);
+		text_at(d, id+4, (cui_rect){r.x+12*scale, r.y+46*scale, w-24*scale, 16*scale}, row->detail,
+		        d->muted, d->size-5*scale, mono, CUI_ALIGN_START);
 		hit(d, r, HitRow, index, row->id);
-		notification_remove(d, id+5, (cui_rect){r.x+w-30, r.y+4, 24, 24}, row->id);
+		notification_remove(d, id+5, (cui_rect){r.x+w-30*scale, r.y+4*scale, 24*scale, 24*scale}, row->id);
 	}
 	if (!total) {
 		const char *empty = !tray->available ? tray->subtitle : !tray->history_available ? "Update nod to view recent notifications"
 		                    : "No recent notifications";
-		text_at(d, 412, (cui_rect){x, y, w, 46}, empty, d->muted, d->size-4, regular, CUI_ALIGN_CENTER);
+		text_at(d, 412, (cui_rect){x, y, w, 46*scale}, empty, d->muted, d->size-4*scale, regular, CUI_ALIGN_CENTER);
 	}
 	char page[64] = "";
 	if (total > v->visible_rows && v->visible_rows)
 		snprintf(page, sizeof page, "%d–%d of %d", v->scroll+1, v->scroll+v->visible_rows, total);
 	const char *status = tray->message && *tray->message ? tray->message : page;
-	text_at(d, 413, (cui_rect){x, v->pad+v->height-NotifyFooter, w, NotifyFooter-4}, status,
-	        tray->failed ? d->danger : d->muted, d->size-5, regular, CUI_ALIGN_START);
+	text_at(d, 413, (cui_rect){x, v->pad+v->height-NotifyFooter*scale, w, (NotifyFooter-4)*scale}, status,
+	        tray->failed ? d->danger : d->muted, d->size-5*scale, regular, CUI_ALIGN_START);
 }
 
 static void
 prompt_panel(Tray *tray, Drawing *d, int x, int y, int w)
 {
+	const float scale = d->win->font.scale;
 	TrayWindow *v = d->win;
 	const TrayPrompt *p = &tray->prompt;
-	text_at(d, 140, (cui_rect){x, y+9, w, 27}, p->title, d->fg, d->size+1, medium, CUI_ALIGN_START);
-	text_at(d, 141, (cui_rect){x, y+37, w, 23}, p->detail, d->muted, d->size-3, regular, CUI_ALIGN_START);
+	text_at(d, 140, (cui_rect){x, y+9*scale, w, 27*scale}, p->title, d->fg, d->size+scale, medium, CUI_ALIGN_START);
+	text_at(d, 141, (cui_rect){x, y+37*scale, w, 23*scale}, p->detail, d->muted, d->size-3*scale, regular, CUI_ALIGN_START);
 	if (v->fields_visible < p->count) {
 		char page[64];
 		snprintf(page, sizeof page, "%d–%d of %d fields · Scroll", v->field_scroll+1,
 		         v->field_scroll+v->fields_visible, p->count);
-		text_at(d, 142, (cui_rect){x, y+57, w, 16}, page, d->muted, d->size-6, mono, CUI_ALIGN_END);
+		text_at(d, 142, (cui_rect){x, y+57*scale, w, 16*scale}, page, d->muted, d->size-6*scale, mono, CUI_ALIGN_END);
 	}
 	for (int row = 0; row < v->fields_visible; ++row) {
 		int i = v->field_scroll + row;
 		const TrayField *f = &p->fields[i];
 		int id = 150+i*5;
-		cui_rect field = {x, y+86+56*row, w, 32};
-		text_at(d, id, (cui_rect){x, field.y-25, w, 24}, f->label, d->fg, d->size-3, medium, CUI_ALIGN_START);
-		box(d->ui, id+1, field, d->radius, d->card, i == v->field ? d->accent : d->line, 1);
+		cui_rect field = {x, y+86*scale+config_px(&tray->config, 56)*row, w, 32*scale};
+		text_at(d, id, (cui_rect){x, field.y-25*scale, w, 24*scale}, f->label, d->fg, d->size-3*scale, medium, CUI_ALIGN_START);
+		box(d->ui, id+1, field, d->radius, d->card, i == v->field ? d->accent : d->line, scale);
 		char value[TrayFieldSize+4] = {0};
 		size_t pos = i == v->field ? (size_t)v->cursor : strlen(f->value);
 		if (f->secret) {
@@ -568,24 +582,24 @@ prompt_panel(Tray *tray, Drawing *d, int x, int y, int w)
 			value[pos] = '|';
 		}
 		if (i == v->field && v->select_all)
-			box(d->ui, id+3, (cui_rect){x+5, field.y+4, w-10, field.h-8}, d->radius, d->line, transparent, 0);
+			box(d->ui, id+3, (cui_rect){x+5*scale, field.y+4*scale, w-10*scale, field.h-8*scale}, d->radius, d->line, transparent, 0);
 		/* Keep the caret visible on narrow panels or with long passphrases. */
-		int room = MAX(8, (int)((w-24) / (d->size*0.62f)));
+		int room = MAX(8, (int)((w-24*scale) / (d->size*0.62f)));
 		char *start = value;
 		if (pos >= (size_t)room && i == v->field)
 			start = g_utf8_offset_to_pointer(value, MAX(0, g_utf8_strlen(value, pos) - room + 1));
-		text_at(d, id+2, (cui_rect){x+10, field.y, w-20, field.h}, start, d->fg, d->size-2, mono, CUI_ALIGN_START);
+		text_at(d, id+2, (cui_rect){x+10*scale, field.y, w-20*scale, field.h}, start, d->fg, d->size-2*scale, mono, CUI_ALIGN_START);
 		hit(d, field, HitField, i, NULL);
 	}
-	int foot = v->pad+v->height-42;
-	int accept_width = *p->accept ? 108 : 0;
+	int foot = v->pad+v->height-config_px(&tray->config, 42);
+	int accept_width = *p->accept ? config_px(&tray->config, 108) : 0;
 	if (tray->message && *tray->message)
-		text_at(d, 193, (cui_rect){x, foot-24, w, 22}, tray->message,
-		        tray->failed ? d->danger : d->muted, d->size-4, regular, CUI_ALIGN_START);
-	button(d, 195, (cui_rect){x+w-92-accept_width, foot, 84, 31},
+		text_at(d, 193, (cui_rect){x, foot-24*scale, w, 22*scale}, tray->message,
+		        tray->failed ? d->danger : d->muted, d->size-4*scale, regular, CUI_ALIGN_START);
+	button(d, 195, (cui_rect){x+w-92*scale-accept_width, foot, 84*scale, 31*scale},
 	       *p->accept ? "Cancel" : "Dismiss", HitCancel, 0, FALSE, TRUE);
 	if (accept_width)
-		button(d, 198, (cui_rect){x+w-100, foot, 100, 31}, p->accept, HitAccept, 0, TRUE, TRUE);
+		button(d, 198, (cui_rect){x+w-100*scale, foot, 100*scale, 31*scale}, p->accept, HitAccept, 0, TRUE, TRUE);
 }
 
 void
@@ -603,11 +617,11 @@ tray_ui_panel(Tray *tray)
 	shell_popup_background(ui, &v->host, c, body, 1);
 	Drawing d = {v, ui, fg, bg, v->accent, cui_color_mix_oklab(bg, fg, .68f), cui_color_mix_oklab(bg, fg, .19f),
 	             cui_color_mix_oklab(bg, fg, .09f), c->palette[SchemeSel][ColFg], c->usage_palette[UsageDanger],
-	             c->tray_success, v->font.size, MAX(2, c->panelradius-1)};
+	             c->tray_success, v->font.size, MAX(2, c->panelradius-1) * v->font.scale};
 	for (int i = 0; i < v->count; ++i)
 		g_free(v->hits[i].row);
 	v->count = 0;
-	int margin = 15;
+	int margin = config_px(c, 15);
 	int detail_height = (int)v->detail_bounds.h;
 	if (tray->answer)
 		prompt_panel(tray, &d, v->pad+margin, v->pad, v->width-2*margin);
@@ -617,7 +631,7 @@ tray_ui_panel(Tray *tray)
 		displays_panel(tray, &d, v->pad+margin, v->pad, v->width-2*margin);
 	else
 		list_panel(tray, &d, v->pad+margin, v->pad, v->width-2*margin);
-	shell_surface_draw(&v->host, &v->panel_surface, v->panel, &body, c->panelradius, v->pad);
+	shell_surface_draw(&v->host, &v->panel_surface, v->panel, &body, config_px(c, c->panelradius), v->pad);
 	if (v->expanded && (int)v->detail_bounds.h != detail_height)
 		tray_changed(tray);
 }

@@ -38,3 +38,5 @@ xvfb-run -a -s '-screen 0 1280x720x24' dbus-run-session -- \
     sh tests/tray.sh "dist/mwm-linux-$arch" "dist/mwmc-linux-$arch" "dist/mwm-tray-linux-$arch"
 xvfb-run -a -s '-screen 0 1280x720x24' \
     python3 tests/displays.py "dist/mwm-linux-$arch" "dist/mwmc-linux-$arch" "dist/mwm-tray-linux-$arch"
+xvfb-run -a -s '-screen 0 3840x2160x24' dbus-run-session -- \
+    sh tests/dpi.sh "dist/mwm-linux-$arch" "dist/mwmc-linux-$arch" "dist/mwm-tray-linux-$arch"

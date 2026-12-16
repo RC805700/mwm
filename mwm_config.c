@@ -4,6 +4,7 @@
 #include <X11/Xresource.h>
 #include <ctype.h>
 #include <errno.h>
+#include <limits.h>
 #include <math.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -172,6 +173,7 @@ static const Setting settings[] = {
 	INT("motion", "bar_shadow_blur", bar_shadow_blur, 1, 5),
 	INT("motion", "panel_shadow_blur", panel_shadow_blur, 1, 12),
 	STR("clock", "timer_hook", hook), STR("theme", "font", font), STR("theme", "monofont", monofont),
+	INT("theme", "dpi", dpi, MinDpi, MaxDpi),
 	INT("clock", "at_presets", at_presets, 0, MAX_TIMER_PRESETS),
 	INT("clock", "blink_separator", blink_separator, 0, 1),
 	STR("theme", "normfg", colors[SchemeNorm][ColFg]), STR("theme", "normbg", colors[SchemeNorm][ColBg]),
@@ -238,6 +240,23 @@ read_display_presets(const char *value, int *out)
 }
 
 static int
+read_decimal(const char *value, float min, float max, float *out)
+{
+	char *end;
+	float n = strtof(value, &end);
+	if (end == value || *end || !isfinite(n) || n < min || n > max)
+		return 0;
+	*out = n;
+	return 1;
+}
+
+int
+config_px(const Config *config, int length)
+{
+	return (int)fmin(round(length * (double)config_scale(config)), INT_MAX);
+}
+
+static int
 setting(Config *c, const Setting *s, const char *value)
 {
 	void *dest = (char *)c + s->offset;
@@ -245,14 +264,12 @@ setting(Config *c, const Setting *s, const char *value)
 		return (*value || s->offset == offsetof(Config, hook) ||
 		        s->offset == offsetof(Config, battery_device) || s->offset == offsetof(Config, backlight_device))
 		       && copy_value(dest, s->length, value);
-	if (s->offset == offsetof(Config, mfact)) {
-		char *end;
-		float f = strtof(value, &end);
-		if (end == value || *end || !isfinite(f) || f < s->min || f > s->max)
-			return 0;
-		*(float *)dest = f;
+	if (s->offset == offsetof(Config, dpi) && !strcmp(value, "auto")) {
+		c->dpi = 0;
 		return 1;
 	}
+	if (s->offset == offsetof(Config, mfact) || s->offset == offsetof(Config, dpi))
+		return read_decimal(value, s->min, s->max, dest);
 	if (s->offset == offsetof(Config, barfontsize) && strcmp(value, "0"))
 		return integer(value, 9, 28, dest);
 	if (s->offset == offsetof(Config, display_visibility)) {
@@ -753,6 +770,13 @@ config_theme(Config *c, Display *dpy, Window root, Colormap cmap, char error[CON
 				ok = 0;
 				break;
 			}
+		}
+		if (ok && db && !c->dpi) {
+			char *resource_type;
+			XrmValue value;
+			if (XrmGetResource(db, "Xft.dpi", "Xft.Dpi", &resource_type, &value)
+			    && !strcmp(resource_type, "String"))
+				read_decimal(value.addr, MinDpi, MaxDpi, &c->dpi);
 		}
 		if (db)
 			XrmDestroyDatabase(db);

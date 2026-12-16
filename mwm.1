@@ -63,6 +63,18 @@ and applies Xresources for appearance. Use
 .B mwmc reload
 to re-read both. The source includes an example in examples/config.ini.
 .PP
+The interface and layout scale from 96 DPI. Set
+.B Xft.dpi: 192
+in Xresources for 200% scaling. For an mwm-specific setting, use
+.B mwm.dpi
+in Xresources or
+.B dpi
+under
+.BR [theme] .
+Use a value from 48 to 384 or
+.B auto
+to follow Xft.dpi. One DPI applies across the X screen.
+.PP
 Set
 .B hidden_segments
 under

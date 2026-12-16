@@ -18,7 +18,7 @@ typedef struct {
 
 typedef struct {
 	cui_font *font;
-	float size, bar_size;
+	float size, bar_size, scale;
 	cui_font *medium, *mono;
 } ShellFont;
 
@@ -80,11 +80,6 @@ typedef struct {
 } ShellSystem;
 
 typedef struct {
-	cui_chart_state state;
-	unsigned char pixels[MAX_USAGE_WIDTH * USAGE_CHART_HEIGHT * 4];
-} ShellUsageChart;
-
-typedef struct {
 	ShellSurface surface;
 	ShellHit hits[MAX_TAGS + 10];
 	int nhits;
@@ -97,7 +92,7 @@ typedef struct {
 	int animating;
 	ShellReveal segment_reveal[MAX_BAR_SEGMENTS];
 	int tray_x, tray_clip_x, tray_clip_width;
-	ShellUsageChart usage_charts[UsageCount];
+	cui_chart_state usage_charts[UsageCount];
 	cui_rect metrics[MetricCount];
 	char status[512], title[256];
 } ShellBar;
@@ -191,6 +186,7 @@ double shell_seconds(void);
 float shell_reveal(ShellReveal *, int shown, double elapsed, int duration);
 int shell_composited(const ShellHost *);
 int shell_bar_inset(const Config *);
+void shell_bar_free(const ShellHost *, ShellBar *);
 ShellHit shell_hit(const ShellHit *, int count, int x, int y);
 int shell_bar_draw(const ShellHost *, const ShellFont *, unsigned revision,
                     const Config *, ShellBar *, Window, const ShellBarModel *,

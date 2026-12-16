@@ -3,6 +3,10 @@
 ! Then run mwmc reload. Unset resources keep the config.ini or compiled default.
 ! Colors are #rrggbb; alphas accept 0xNN or decimal (0..255); mfact is a float.
 
+! Xft.dpi:           192
+! mwm.dpi:           auto
+! mwm.dpi overrides the INI; auto follows Xft.dpi or uses 96.
+
 mwm.font:            Geist:pixelsize=18
 mwm.monofont:        Geist Mono
 

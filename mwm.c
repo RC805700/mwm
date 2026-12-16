@@ -321,8 +321,7 @@ static char stext[512];
 static int screen;
 static int sw, sh;              /* X display screen geometry width, height */
 static int bh;                  /* bar height */
-static int lrpad;               /* sum of left and right padding for text */
-static int gappx_run;           /* runtime-adjustable gap */
+static int gappx_run;           /* runtime-adjustable gap at 96 DPI */
 static int (*xerrorxlib)(Display *, XErrorEvent *);
 static void (*handler[LASTEvent]) (XEvent *) = {
 	[ButtonPress] = buttonpress,
@@ -648,7 +647,7 @@ cols(Monitor *m, int t)
 {
 	Client *c, **arr;
 	unsigned int i, n;
-	int og = gappx_run, ig = gappx_run;
+	int og = config_px(&settings, gappx_run), ig = og;
 	int avail, base, extra, x, wcol, bw;
 
 	for (n = 0, c = clients; c; c = c->next)
@@ -681,7 +680,7 @@ tile(Monitor *m, int t)
 {
 	Client *c, **arr;
 	unsigned int i, n, nmm, ns;
-	int og = gappx_run, ig = gappx_run;
+	int og = config_px(&settings, gappx_run), ig = og;
 	int mw, sx, sw, availh, base, extra, y, hh, bw;
 
 	for (n = 0, c = clients; c; c = c->next)
@@ -1488,13 +1487,14 @@ movemouse(void)
 			nx = ocx + (ev.xmotion.x - x);
 			ny = ocy + (ev.xmotion.y - y);
 			if ((m = clientmon(c))) {
-				if (abs(m->wx - nx) < (int)settings.snap)
+				int snap = config_px(&settings, settings.snap);
+				if (abs(m->wx - nx) < snap)
 					nx = m->wx;
-				else if (abs((m->wx + m->ww) - (nx + WIDTH(c))) < (int)settings.snap)
+				else if (abs((m->wx + m->ww) - (nx + WIDTH(c))) < snap)
 					nx = m->wx + m->ww - WIDTH(c);
-				if (abs(m->wy - ny) < (int)settings.snap)
+				if (abs(m->wy - ny) < snap)
 					ny = m->wy;
-				else if (abs((m->wy + m->wh) - (ny + HEIGHT(c))) < (int)settings.snap)
+				else if (abs((m->wy + m->wh) - (ny + HEIGHT(c))) < snap)
 					ny = m->wy + m->wh - HEIGHT(c);
 			}
 			resize(c, nx, ny, c->w, c->h, 1);
@@ -1762,7 +1762,7 @@ resizeclient(Client *c, int x, int y, int w, int h)
 	XConfigureWindow(dpy, c->win, CWX|CWY|CWWidth|CWHeight|CWBorderWidth, &wc);
 	configure(c);
 	if (settings.roundcorners && !c->isfullscreen)
-		roundwin(c->win, w, h, settings.cornerradius, c->bw);
+		roundwin(c->win, w, h, config_px(&settings, settings.cornerradius), c->bw);
 	else
 		clearround(c->win);
 	XSync(dpy, False);
@@ -1940,7 +1940,7 @@ paintbar(Monitor *m, time_t now, double tick, int separator)
 			XConfigureWindow(dpy, systray->win, CWSibling | CWStackMode, &stack);
 		}
 		int x = m->mx + m->bar.tray_x;
-		int y = m->by + inset + slide + settings.systrayvertpad;
+		int y = m->by + inset + slide + config_px(&settings, settings.systrayvertpad);
 		int top = MAX(0, m->my-y);
 		int bottom = MIN(systray->height, m->my+m->mh-y);
 		if (x != systray->x || y != systray->y) {
@@ -1966,8 +1966,9 @@ updatebarpos(Monitor *m)
 	m->wy = m->my;
 	m->wh = m->mh;
 	int inset = shell_bar_inset(&settings);
-	int reserved = bh - 2*inset + settings.barvmargin;
-	m->by = settings.topbar ? m->my + settings.barvmargin - inset
+	int margin = config_px(&settings, settings.barvmargin);
+	int reserved = bh - 2*inset + margin;
+	m->by = settings.topbar ? m->my + margin - inset
 	                         : m->my + m->mh - reserved - inset;
 	if (barvisible || bar_level > 0) {
 		m->wh = MAX(1, m->wh - reserved);
@@ -2722,7 +2723,7 @@ manage(Window w, XWindowAttributes *wa)
 		c->y = m->my + m->mh - HEIGHT(c);
 	c->x = MAX(c->x, m->mx);
 	c->y = MAX(c->y, m->my);
-	c->bw = settings.borderpx;
+	c->bw = config_px(&settings, settings.borderpx);
 
 	wc.border_width = c->bw;
 	XConfigureWindow(dpy, w, CWBorderWidth, &wc);
@@ -2986,7 +2987,7 @@ dockicon(Window icon, const XWindowAttributes *wa, Client **link)
 void
 updatesystrayicongeom(Client *i, int w, int h)
 {
-	int ih = MAX(1, bh - 2 * (shell_bar_inset(&settings) + settings.systrayvertpad));
+	int ih = MAX(1, bh - 2 * (shell_bar_inset(&settings) + config_px(&settings, settings.systrayvertpad)));
 
 	if (!i)
 		return;
@@ -3121,11 +3122,11 @@ updatesystray(void)
 				XMoveResizeWindow(dpy, i->tray_slot, i->x, 0, i->w, i->h);
 				XMapWindow(dpy, i->tray_slot);
 			}
-			w += i->w + settings.systrayspacing;
+			w += i->w + config_px(&settings, settings.systrayspacing);
 		}
 	}
-	w = w ? w - settings.systrayspacing : 0;
-	int inset = shell_bar_inset(&settings) + settings.systrayvertpad;
+	w = w ? w - config_px(&settings, settings.systrayspacing) : 0;
+	int inset = shell_bar_inset(&settings) + config_px(&settings, settings.systrayvertpad);
 	int height = MAX(1, bh - 2*inset);
 	if (systray->width != w || systray->height != height)
 		systray->clip = (XRectangle){0};
@@ -3807,7 +3808,7 @@ updategeom(void)
 			unfocus(c, 0);
 		if (m->barwin)
 			XDestroyWindow(dpy, m->barwin);
-		shell_surface_free(&shell, &m->bar.surface);
+		shell_bar_free(&shell, &m->bar);
 		free(m);
 	}
 	focus(focused);
@@ -3958,8 +3959,10 @@ applystyle(const Config *next)
 	shell_popup_exit_reset(&shell, &panel_exit);
 	shell_tooltip_close(&shell, &tooltip);
 	for (Monitor *m = mons; m; m = m->next) {
-		shell_surface_free(&shell, &m->bar.surface);
+		shell_bar_free(&shell, &m->bar);
 		m->bar.last_frame = 0;
+		m->bar.selected_w = 0;
+		m->bar.nhits = 0;
 	}
 	unsigned hidden = next->hidden_segments;
 	unsigned overrides = hidden_segments ^ settings.hidden_segments;
@@ -4018,10 +4021,11 @@ applystyle(const Config *next)
 	unsigned long serial = theme_revision;
 	XChangeProperty(dpy, root, config_serial, XA_CARDINAL, 32, PropModeReplace,
 	                (unsigned char *)&serial, 1);
-	lrpad = 2 * MAX(5, settings.barpadx);
 	int inset = shell_bar_inset(&settings);
-	bh = settings.barheight ? MAX(settings.barheight, (int)font.bar_size + 10 + 2*inset)
-	                        : (int)font.bar_size + 2*(settings.barvertpad + inset) + 4;
+	int font_height = (int)ceilf(font.bar_size);
+	bh = settings.barheight ? MAX(config_px(&settings, settings.barheight),
+	                              font_height + config_px(&settings, 10) + 2*inset)
+	                        : font_height + config_px(&settings, 2*settings.barvertpad + 4) + 2*inset;
 
 	if (first)
 		return NULL;
@@ -4032,14 +4036,16 @@ applystyle(const Config *next)
 		tagstate[i].nmaster = settings.nmaster;
 		tagstate[i].mfact = settings.mfact;
 	}
+	int border = config_px(&settings, settings.borderpx);
+	int radius = config_px(&settings, settings.cornerradius);
 	for (Client *c = clients; c; c = c->next) {
 		if (c->isfullscreen)
-			c->oldbw = settings.borderpx;
+			c->oldbw = border;
 		else {
-			c->bw = settings.borderpx;
+			c->bw = border;
 			XSetWindowBorderWidth(dpy, c->win, c->bw);
 			if (settings.roundcorners)
-				roundwin(c->win, c->w, c->h, settings.cornerradius, c->bw);
+				roundwin(c->win, c->w, c->h, radius, c->bw);
 			else
 				clearround(c->win);
 		}
@@ -4257,7 +4263,7 @@ cleanup(void)
 			XUnmapWindow(dpy, m->barwin);
 			XDestroyWindow(dpy, m->barwin);
 		}
-		shell_surface_free(&shell, &m->bar.surface);
+		shell_bar_free(&shell, &m->bar);
 		free(m);
 	}
 	for (int i = 0; i < CurLast; ++i)
@@ -4525,8 +4531,8 @@ restore_client(const RestartClient *saved)
 	c->tag = saved->tag;
 	c->x = saved->x; c->y = saved->y; c->w = saved->w; c->h = saved->h;
 	c->oldx = saved->oldx; c->oldy = saved->oldy; c->oldw = saved->oldw; c->oldh = saved->oldh;
-	c->bw = saved->fullscreen ? 0 : settings.borderpx;
-	c->oldbw = saved->fullscreen ? settings.borderpx : saved->oldbw;
+	c->bw = saved->fullscreen ? 0 : config_px(&settings, settings.borderpx);
+	c->oldbw = saved->fullscreen ? config_px(&settings, settings.borderpx) : saved->oldbw;
 	c->isfloating = saved->floating;
 	c->isfullscreen = saved->fullscreen;
 	c->issticky = saved->sticky;
@@ -4549,7 +4555,7 @@ restore_client(const RestartClient *saved)
 	XSetWindowBorderWidth(dpy, c->win, c->bw);
 	XMoveResizeWindow(dpy, c->win, ISVISIBLE(c) ? c->x : -2 * WIDTH(c), c->y, c->w, c->h);
 	if (settings.roundcorners && !c->isfullscreen)
-		roundwin(c->win, c->w, c->h, settings.cornerradius, c->bw);
+		roundwin(c->win, c->w, c->h, config_px(&settings, settings.cornerradius), c->bw);
 	else
 		clearround(c->win);
 	XMapWindow(dpy, c->win);

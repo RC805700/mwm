@@ -10,6 +10,7 @@ enum { MAX_USAGE_SAMPLES = 120, MAX_USAGE_WIDTH = 200 };
 enum { SYSTEM_INTERVAL_MIN = 125, SYSTEM_INTERVAL_MAX = 5000 };
 enum { UsageWarning, UsageDanger, UsageColorCount };
 enum { DisplaysExternal, DisplaysAlways, DisplaysNever };
+enum { DefaultDpi = 96, MinDpi = 48, MaxDpi = 384 };
 enum { DisplayRow = 1, DisplayColumn = 2, DisplayTwoAbove = 4 };
 /* Values also used by the Picom tag slide protocol. */
 enum TagSlideEasing { TagSlideEaseOut = 0, TagSlideEaseInOut, TagSlideLinear };
@@ -39,7 +40,7 @@ typedef struct {
 typedef struct {
 	int borderpx, gappx, roundcorners, cornerradius, resizehints, focusfollowsmouse;
 	int warpcursor, movemod, snap, defaultlayout, nmaster;
-	float mfact;
+	float mfact, dpi;
 	int topbar, showbar, barheight, barvertpad, barpadx, barmargin, barvmargin;
 	int barseggap, segradius, tagradius, titlealign, barfontsize, separators;
 	BarPlacement segments[MAX_BAR_SEGMENTS];
@@ -81,6 +82,14 @@ typedef struct {
 	int in_presets[MAX_TIMER_PRESETS], nin_presets, at_presets, blink_separator;
 	char hook[512];
 } Config;
+
+static inline float
+config_scale(const Config *config)
+{
+	return config->dpi > 0 ? config->dpi / DefaultDpi : 1;
+}
+
+int config_px(const Config *config, int length);
 
 static inline int
 config_motion_enabled(const Config *config)
