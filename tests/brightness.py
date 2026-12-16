@@ -33,14 +33,20 @@ def fixture(root, args):
     if "getvcp" in args:
         assert args[-1] == "10", args
         value = level.read_text() if level.exists() else maximum*3//5
+        with root.joinpath("reads").open("a") as log:
+            print(bus, value, file=log)
         print(f"VCP 10 C {value} {maximum}" if maximum else "VCP 10 ERR")
         return
     assert "--verify" in args and args[-3:-1] == ["setvcp", "10"], args
     with root.joinpath("writes").open("a") as log:
         print(bus, args[-1], file=log)
-    if root.joinpath("reject").exists():
+    if (reject := root / "reject").exists():
+        reject.unlink()
         sys.exit(1)
     level.write_text(args[-1])
+    if (verify := root / "verify-fail").exists():
+        verify.unlink()
+        sys.exit(1)
 
 
 def run(*args):
@@ -133,15 +139,28 @@ def exercise(root, wm, control):
         xdo("mousemove", "--window", g["WINDOW"], "80", "277", "mousedown", "1",
             "mousemove", "--window", g["WINDOW"], str(int(g["WIDTH"])-18), "277", "mouseup", "1")
         wait(lambda: "6 200" in writes.read_text(), "dragging the second external slider")
+
+        reads = root / "reads"
+        root.joinpath("verify-fail").touch()
+        alt_scroll(5)
+        wait(lambda: "5 55" in reads.read_text(), "reading back a write whose verification failed")
+        assert height() == 113 + 2*92, height()
+
+        previous_reads = reads.read_text().count("5 55\n")
         root.joinpath("reject").touch()
-        alt_scroll(4)
-        wait(lambda: height() == 113 + 92, "a monitor rejecting a brightness write to disappear")
+        alt_scroll(5)
+        wait(lambda: "5 50" in writes.read_text() and reads.read_text().count("5 55\n") > previous_reads,
+             "reading back the actual level after a rejected write")
+        assert height() == 113 + 2*92, height()
+        alt_scroll(5)
+        wait(lambda: "5 50" in reads.read_text(), "adjusting brightness again after a failed write")
+        assert writes.read_text().count("5 50\n") == 2, writes.read_text()
         monitors.write_text("[]")
         wait(lambda: height() == 113, "disconnected monitors to disappear with the popup open")
-        print("Bar brightness sliders, optional ddcutil, unplugging, and Alt-scroll routing passed.")
+        print("Bar brightness sliders, optional ddcutil, write recovery, unplugging, and Alt-scroll routing passed.")
     except Exception:
         print(logs.read_text(), file=sys.stderr)
-        for name in ("writes", "audio"):
+        for name in ("reads", "writes", "audio"):
             if (path := root / name).exists():
                 print(name, path.read_text(), file=sys.stderr)
         raise

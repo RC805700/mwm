@@ -11,7 +11,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-enum { Detect, Read, Write };
+enum { Detect, Read, Write, CheckWrite };
 enum { Bus, Hiddev, Usb };
 static const char *selectors[] = {"--bus", "--hiddev", "--usb"};
 
@@ -167,7 +167,7 @@ start(ExternalBrightness *state, int request, int target, int raw, int xfd, doub
 		}
 		if (request == Write)
 			argv[n++] = "--verify";
-		argv[n++] = request == Detect ? "detect" : request == Read ? "getvcp" : "setvcp";
+		argv[n++] = request == Detect ? "detect" : request == Write ? "setvcp" : "getvcp";
 		if (request != Detect)
 			argv[n++] = "10";
 		if (request == Write) {
@@ -208,14 +208,6 @@ external_brightness_cancel(ExternalBrightness *state)
 	}
 }
 
-static void
-write_failed(ExternalDisplay *display)
-{
-	fprintf(stderr, "mwm: could not change brightness on %s (%s)\n", display->model, display->port);
-	display->failed = 1;
-	display->queued = -1;
-}
-
 int
 external_brightness_tick(ExternalBrightness *state, int xfd, double now, int *changed)
 {
@@ -236,15 +228,28 @@ external_brightness_tick(ExternalBrightness *state, int xfd, double now, int *ch
 				state->count = 0;
 		} else {
 			ExternalDisplay *display = &state->displays[state->target];
-			if (state->request == Read) {
-				if (!ok || !read_level(display, reply.output)) {
+			if (state->request == Write) {
+				if (ok) {
+					display->level = state->raw;
+					display->read_failed = 0;
+					display->write_failed = 0;
+				} else {
+					/* The monitor may have applied the write before verification failed. */
+					if (start(state, CheckWrite, state->target, state->raw, xfd, now))
+						return 30;
+					display->write_failed = 1;
+					display->next_read = now;
+				}
+			} else {
+				int readable = ok && read_level(display, reply.output);
+				if (!readable && display->read_failed) {
 					display->maximum = 0;
 					display->queued = -1;
 				}
-			} else if (ok) {
-				display->level = state->raw;
-			} else {
-				write_failed(display);
+				display->read_failed = !readable;
+				if (state->request == CheckWrite)
+					display->write_failed = !readable || display->level != state->raw;
+				display->next_read = now + (!readable && display->maximum ? 1 : 5);
 			}
 		}
 		*changed = 1;
@@ -259,21 +264,20 @@ external_brightness_tick(ExternalBrightness *state, int xfd, double now, int *ch
 	double due = state->next_detect;
 	for (int i = 0; i < state->count; ++i) {
 		ExternalDisplay *display = &state->displays[i];
-		if (display->maximum && !display->failed && display->queued >= 0) {
+		if (display->maximum && display->queued >= 0) {
 			int raw = (display->queued * display->maximum + 50) / 100;
 			display->queued = -1;
 			if (raw != display->level) {
 				if (start(state, Write, i, raw, xfd, now))
 					return 30;
-				write_failed(display);
+				display->write_failed = 1;
+				display->next_read = now;
 			}
 			*changed = 1;
 		}
 	}
 	for (int i = 0; i < state->count; ++i) {
 		ExternalDisplay *display = &state->displays[i];
-		if (display->failed)
-			continue;
 		if (now >= display->next_read) {
 			display->next_read = now + 5;
 			if (start(state, Read, i, 0, xfd, now))
@@ -291,7 +295,7 @@ external_brightness_count(const ExternalBrightness *state)
 {
 	int count = 0;
 	for (int i = 0; i < state->count; ++i)
-		count += state->displays[i].maximum > 0 && !state->displays[i].failed;
+		count += state->displays[i].maximum > 0;
 	return count;
 }
 
@@ -300,7 +304,7 @@ external_brightness_row(const ExternalBrightness *state, int index)
 {
 	for (int i = 0; i < state->count; ++i) {
 		const ExternalDisplay *display = &state->displays[i];
-		if (display->maximum > 0 && !display->failed && index-- == 0)
+		if (display->maximum > 0 && index-- == 0)
 			return display;
 	}
 	return NULL;
@@ -312,7 +316,8 @@ external_brightness_value(const ExternalBrightness *state, const ExternalDisplay
 	if (display->queued >= 0)
 		return display->queued;
 	int raw = display->level;
-	if (state->fd >= 0 && state->request == Write && display == &state->displays[state->target])
+	if (state->fd >= 0 && (state->request == Write || state->request == CheckWrite) &&
+	    display == &state->displays[state->target])
 		raw = state->raw;
 	return (raw * 100 + display->maximum/2) / display->maximum;
 }
@@ -322,7 +327,7 @@ external_brightness_set(ExternalBrightness *state, unsigned serial, int value, i
 {
 	for (int i = 0; i < state->count; ++i) {
 		ExternalDisplay *display = &state->displays[i];
-		if (display->maximum <= 0 || display->failed || (serial && serial != display->serial))
+		if (display->maximum <= 0 || (serial && serial != display->serial))
 			continue;
 		if (relative)
 			value += external_brightness_value(state, display);

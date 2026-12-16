@@ -2439,8 +2439,11 @@ brightness_panel(Frame *f, ShellPanel *p, const Controls *controls, const Extern
 		hit(f, track, ActExternalTrack, display->serial);
 		label(f, id+4, (cui_rect){track.x, y+10*scale, row.w-92*scale, 26*scale},
 		      display->model, fg, f->size, medium, CUI_ALIGN_START);
+		char detail[112];
+		snprintf(detail, sizeof detail, "%s%s", display->port,
+		         display->write_failed ? " · Could not change brightness" : "");
 		label(f, id+5, (cui_rect){track.x, y+34*scale, track.w, 21*scale},
-		      display->port, muted, MAX(11*scale, f->size-4*scale), regular, CUI_ALIGN_START);
+		      detail, muted, MAX(11*scale, f->size-4*scale), regular, CUI_ALIGN_START);
 		char percent[12];
 		snprintf(percent, sizeof percent, "%d%%", value);
 		label(f, id+6, (cui_rect){row.x+row.w-76*scale, y+10*scale, 59*scale, 26*scale},

@@ -9,7 +9,7 @@ typedef struct {
 	unsigned serial;
 	char address[32], connector[64], port[64], model[96];
 	char identity[3][96];
-	int selector, level, maximum, queued, failed;
+	int selector, level, maximum, queued, read_failed, write_failed;
 	double next_read;
 } ExternalDisplay;
 
