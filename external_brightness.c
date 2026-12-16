@@ -48,8 +48,8 @@ add_display(ExternalBrightness *state, ExternalDisplay *displays, int *count, Ex
 	for (int i = 0; i < *count; ++i)
 		if (same_display(&displays[i], &display))
 			return;
-	if (*connector)
-		snprintf(display.port, sizeof display.port, "%s", connector);
+	if (display.connector[0])
+		snprintf(display.port, sizeof display.port, "%s", display.connector);
 	else
 		snprintf(display.port, sizeof display.port, "%s %s", display.selector == Bus ? "I²C bus" : "USB", display.address);
 	snprintf(display.model, sizeof display.model, "%s", display.identity[1][0] ? display.identity[1] : "External display");

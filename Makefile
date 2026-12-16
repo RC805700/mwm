@@ -22,7 +22,7 @@ all: mwm mwmc mwm-tray
 mwm.o shell.o mwm_config.o controls.o activity.o: $(CUI_READY) shell.h controls.h activity.h mwm_config.h
 shell.o: font_assets.h
 mwm.o shell.o external_brightness.o $(TRAY_OBJ): external_brightness.h
-external_brightness.o: controls.h mwm_config.h
+external_brightness.o: $(CUI_READY) controls.h mwm_config.h
 mwm.o mwmc.o util.o: util.h config.mk
 mwm.o mwmc.o: ipc.h
 
