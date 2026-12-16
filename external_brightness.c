@@ -16,6 +16,7 @@ enum { Bus, Hiddev, Usb };
 static const char *selectors[] = {"--bus", "--hiddev", "--usb"};
 
 typedef struct { int success; char output[32768]; } Reply;
+typedef struct { ExternalDisplayKey key; int level; } BrightnessRestore;
 
 static char *
 trim(char *value)
@@ -29,7 +30,7 @@ trim(char *value)
 }
 
 static int
-same_display(const ExternalDisplay *a, const ExternalDisplay *b)
+same_display(const ExternalDisplayKey *a, const ExternalDisplayKey *b)
 {
 	return a->selector == b->selector && !strcmp(a->address, b->address) &&
 	       !strcmp(a->connector, b->connector) && !memcmp(a->identity, b->identity, sizeof a->identity);
@@ -38,26 +39,31 @@ same_display(const ExternalDisplay *a, const ExternalDisplay *b)
 static void
 add_display(ExternalBrightness *state, ExternalDisplay *displays, int *count, ExternalDisplay display)
 {
-	if (!display.address[0] || *count == ExternalDisplayLimit)
+	if (!display.key.address[0] || *count == ExternalDisplayLimit)
 		return;
-	const char *connector = display.connector;
+	const char *connector = display.key.connector;
 	if (!strncmp(connector, "card", 4) && strchr(connector, '-'))
 		connector = strchr(connector, '-') + 1;
 	if (!strncmp(connector, "eDP-", 4) || !strncmp(connector, "LVDS-", 5) || !strncmp(connector, "DSI-", 4))
 		return;
 	for (int i = 0; i < *count; ++i)
-		if (same_display(&displays[i], &display))
+		if (same_display(&displays[i].key, &display.key))
 			return;
-	if (display.connector[0])
-		snprintf(display.port, sizeof display.port, "%s", display.connector);
+	if (display.key.connector[0])
+		snprintf(display.port, sizeof display.port, "%s", display.key.connector);
 	else
-		snprintf(display.port, sizeof display.port, "%s %s", display.selector == Bus ? "I²C bus" : "USB", display.address);
-	snprintf(display.model, sizeof display.model, "%s", display.identity[1][0] ? display.identity[1] : "External display");
+		snprintf(display.port, sizeof display.port, "%s %s",
+		         display.key.selector == Bus ? "I²C bus" : "USB", display.key.address);
+	const char *model = display.key.identity[1];
+	snprintf(display.model, sizeof display.model, "%s", *model ? model : "External display");
 	display.queued = -1;
 	for (int i = 0; i < state->count; ++i) {
 		const ExternalDisplay *old = &state->displays[i];
-		if (same_display(old, &display)) {
-			display = *old;
+		if (same_display(&old->key, &display.key)) {
+			if (old->serial)
+				display = *old;
+			else
+				display.restore = old->restore;
 			break;
 		}
 	}
@@ -71,7 +77,7 @@ display_order(const void *first, const void *second)
 {
 	const ExternalDisplay *a = first, *b = second;
 	int order = strcmp(a->port, b->port);
-	return order ? order : strcmp(a->address, b->address);
+	return order ? order : strcmp(a->key.address, b->key.address);
 }
 
 static void
@@ -79,6 +85,7 @@ detected(ExternalBrightness *state, char *report)
 {
 	ExternalDisplay displays[ExternalDisplayLimit];
 	ExternalDisplay display = {0};
+	ExternalDisplayKey *key = &display.key;
 	int count = 0, valid = 0;
 	char *lines = report;
 	while (lines) {
@@ -91,8 +98,8 @@ detected(ExternalBrightness *state, char *report)
 		} else if (valid) {
 			unsigned bus, device;
 			if (sscanf(line, "USB bus:device: %u:%u", &bus, &device) == 2) {
-				display.selector = Usb;
-				snprintf(display.address, sizeof display.address, "%u.%u", bus, device);
+				key->selector = Usb;
+				snprintf(key->address, sizeof key->address, "%u.%u", bus, device);
 				continue;
 			}
 			char *value = strchr(line, ':');
@@ -101,17 +108,17 @@ detected(ExternalBrightness *state, char *report)
 			*value++ = '\0';
 			value = trim(value);
 			if (!strcmp(line, "I2C bus") && !strncmp(value, "/dev/i2c-", 9)) {
-				display.selector = Bus;
-				snprintf(display.address, sizeof display.address, "%s", value+9);
+				key->selector = Bus;
+				snprintf(key->address, sizeof key->address, "%s", value+9);
 			} else if (!strcmp(line, "USB hiddev device") && !strncmp(value, "/dev/usb/hiddev", 15)) {
-				display.selector = Hiddev;
-				snprintf(display.address, sizeof display.address, "%s", value+15);
+				key->selector = Hiddev;
+				snprintf(key->address, sizeof key->address, "%s", value+15);
 			} else if ((!strcmp(line, "DRM connector") || !strcmp(line, "DRM_connector")) && strcmp(value, "unknown")) {
-				snprintf(display.connector, sizeof display.connector, "%s", value);
+				snprintf(key->connector, sizeof key->connector, "%s", value);
 			} else if (!strcmp(line, "Monitor")) {
 				for (int i = 0; i < 3 && value; ++i) {
 					char *field = i < 2 ? strsep(&value, ":") : value;
-					snprintf(display.identity[i], sizeof display.identity[i], "%s", trim(field));
+					snprintf(key->identity[i], sizeof key->identity[i], "%s", trim(field));
 				}
 			}
 		}
@@ -132,6 +139,8 @@ read_level(ExternalDisplay *display, char *report)
 		    maximum > 0 && maximum <= 65535 && value >= 0 && value <= maximum) {
 			display->level = value;
 			display->maximum = maximum;
+			if (value > 0)
+				display->restore = value;
 			return 1;
 		}
 	}
@@ -155,14 +164,14 @@ start(ExternalBrightness *state, int request, int target, int raw, int xfd, doub
 		char *argv[16] = {"ddcutil", "--brief"};
 		int n = 2;
 		if (request != Detect) {
-			ExternalDisplay *display = &state->displays[target];
-			argv[n++] = (char *)selectors[display->selector];
-			argv[n++] = display->address;
+			ExternalDisplayKey *key = &state->displays[target].key;
+			argv[n++] = (char *)selectors[key->selector];
+			argv[n++] = key->address;
 			static char *options[] = {"--mfg", "--model", "--sn"};
 			for (int i = 0; i < 3; ++i)
-				if (display->identity[i][0]) {
+				if (key->identity[i][0]) {
 					argv[n++] = options[i];
-					argv[n++] = display->identity[i];
+					argv[n++] = key->identity[i];
 				}
 		}
 		if (request == Write)
@@ -231,6 +240,8 @@ external_brightness_tick(ExternalBrightness *state, int xfd, double now, int *ch
 			if (state->request == Write) {
 				if (ok) {
 					display->level = state->raw;
+					if (state->raw > 0)
+						display->restore = state->raw;
 					display->read_failed = 0;
 					display->write_failed = 0;
 				} else {
@@ -245,6 +256,7 @@ external_brightness_tick(ExternalBrightness *state, int xfd, double now, int *ch
 				if (!readable && display->read_failed) {
 					display->maximum = 0;
 					display->queued = -1;
+					display->toggle = 0;
 				}
 				display->read_failed = !readable;
 				if (state->request == CheckWrite)
@@ -264,17 +276,26 @@ external_brightness_tick(ExternalBrightness *state, int xfd, double now, int *ch
 	double due = state->next_detect;
 	for (int i = 0; i < state->count; ++i) {
 		ExternalDisplay *display = &state->displays[i];
-		if (display->maximum && display->queued >= 0) {
-			int raw = (display->queued * display->maximum + 50) / 100;
+		if (!display->maximum || (display->queued < 0 && !display->toggle))
+			continue;
+		int raw;
+		if (display->queued >= 0) {
+			raw = (display->queued * display->maximum + 50) / 100;
 			display->queued = -1;
-			if (raw != display->level) {
-				if (start(state, Write, i, raw, xfd, now))
-					return 30;
-				display->write_failed = 1;
-				display->next_read = now;
-			}
-			*changed = 1;
+		} else {
+			int restore = display->restore > 0 ? display->restore : (display->maximum + 1) / 2;
+			if (restore > display->maximum)
+				restore = display->maximum;
+			raw = display->level > 0 ? 0 : restore;
+			display->toggle = 0;
 		}
+		if (raw != display->level) {
+			if (start(state, Write, i, raw, xfd, now))
+				return 30;
+			display->write_failed = 1;
+			display->next_read = now;
+		}
+		*changed = 1;
 	}
 	for (int i = 0; i < state->count; ++i) {
 		ExternalDisplay *display = &state->displays[i];
@@ -332,7 +353,49 @@ external_brightness_set(ExternalBrightness *state, unsigned serial, int value, i
 		if (relative)
 			value += external_brightness_value(state, display);
 		display->queued = value < 0 ? 0 : value > 100 ? 100 : value;
+		display->toggle = 0;
 		return 1;
 	}
 	return 0;
+}
+
+void
+external_brightness_toggle(ExternalBrightness *state)
+{
+	for (int i = 0; i < state->count; ++i)
+		if (state->displays[i].maximum > 0) {
+			state->displays[i].toggle ^= 1;
+			return;
+		}
+}
+
+int
+external_brightness_save(const ExternalBrightness *state, FILE *file)
+{
+	BrightnessRestore saved[ExternalDisplayLimit] = {0};
+	for (int i = 0; i < state->count; ++i) {
+		const ExternalDisplay *display = &state->displays[i];
+		saved[i] = (BrightnessRestore){display->key, display->restore};
+	}
+	return fwrite(saved, sizeof saved, 1, file) == 1;
+}
+
+int
+external_brightness_resume(ExternalBrightness *state, FILE *file)
+{
+	/* Earlier binaries ended the restart handoff before this section. */
+	BrightnessRestore saved[ExternalDisplayLimit];
+	size_t bytes = fread(saved, 1, sizeof saved, file);
+	if (bytes != sizeof saved)
+		return bytes == 0 && !ferror(file);
+	for (int i = 0; i < ExternalDisplayLimit; ++i) {
+		if (saved[i].level < 1 || saved[i].level > 65535)
+			continue;
+		ExternalDisplay *display = &state->displays[state->count++];
+		display->key = saved[i].key;
+		display->key.address[sizeof display->key.address - 1] = '\0';
+		display->key.connector[sizeof display->key.connector - 1] = '\0';
+		display->restore = saved[i].level;
+	}
+	return 1;
 }

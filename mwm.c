@@ -2075,9 +2075,15 @@ bar_adjust(const Monitor *m, ShellHit hit, int x, int y, const XButtonEvent *eve
 	int control = shell_panel_control(hit.action);
 	if (control == ControlVolume && (event->state & Mod1Mask))
 		control = ControlInput;
-	if (control == ControlBrightness && alt_wheel(event)) {
-		adjust_external(0, button);
-		return 1;
+	if (control == ControlBrightness) {
+		if (button == Button3 && (event->state & Mod1Mask)) {
+			external_brightness_toggle(&external_brightness);
+			return 1;
+		}
+		if (alt_wheel(event)) {
+			adjust_external(0, button);
+			return 1;
+		}
 	}
 	if (button == Button3 && hit.action == ActPalette && m->sel) {
 		copytitle(m->sel, event->time);
@@ -4482,7 +4488,7 @@ save_session(FILE *file, Window requestor)
 	for (Monitor *m = mons; m; m = m->next)
 		outputs.monitors[m->num] = m->output;
 	memcpy(outputs.pending, tag_return, sizeof tag_return);
-	if (fwrite(&outputs, sizeof outputs, 1, file) != 1)
+	if (fwrite(&outputs, sizeof outputs, 1, file) != 1 || !external_brightness_save(&external_brightness, file))
 		return 0;
 	return fflush(file) == 0 && fseek(file, 0, SEEK_SET) == 0;
 }
@@ -4695,6 +4701,8 @@ resume_session(FILE *file, const RestartState *state)
 	bytes = fread(&outputs, 1, sizeof outputs, file);
 	if (ferror(file) || (bytes && bytes != sizeof outputs))
 		die("mwm: incomplete display state");
+	if (!external_brightness_resume(&external_brightness, file))
+		die("mwm: incomplete external brightness state");
 	for (int i = 0; i < state->nmon; i++)
 		outputs.monitors[i].connector[sizeof outputs.monitors[i].connector-1] = 0;
 	for (int t = 0; t < MAX_TAGS; t++)

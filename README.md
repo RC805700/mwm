@@ -278,13 +278,15 @@ returns on a different connector. This state lasts through suspend and
   volume or right-click it to toggle output mute. Hold **Alt** for the same actions
   on the default input. You can also scroll or right-click on either row in the
   popup. Adjusting the input level preserves its mute state.
-  Right-click brightness to switch between 0% and the previous level. The first
-  restore uses 50% if there's no previous reading. The brightness popup lists
-  the laptop first, followed by connected external monitors whose brightness
-  can be controlled. Each external row shows its model and connector or bus.
+  Right-click brightness to switch the laptop between 0% and its previous
+  level. The brightness popup lists the laptop first, followed by connected
+  external monitors whose brightness can be controlled. Each external row
+  shows its model and connector or bus.
   Hold **Alt** and scroll to adjust the first external monitor, even with the
-  popup closed. The sound icon keeps its Alt-scroll shortcut for audio input.
-  The laptop uses `brightnessctl`. External sliders and their shortcut require
+  popup closed. **Alt+right-click** the brightness icon to toggle that monitor
+  between 0% and its previous level. Both toggles restore 50% if there's no
+  previous reading.
+  The laptop uses `brightnessctl`. External sliders and shortcuts require
   `ddcutil` in `PATH` and access to the monitor. The battery icon shows actual
   charge, while its slider controls the charging limit on writable devices.
   The popup shows charging state and estimates time to charge or discharge when
