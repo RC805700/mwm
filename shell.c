@@ -607,7 +607,7 @@ static const char *layout_icons[] = {
 
 static const struct { const char *icon, *label; } title_indicators[TitleStateCount] = {
 	[TitleSticky] = {"<path d='m14 3 7 7-2 2-2-1-3 4v3l-2 2-8-8 2-2h3l4-3-1-2zM8 16l-5 5'/>",
-	                 "Sticky across tags"},
+	                 "Sticky across tags (floating)"},
 	[TitleFloating] = {floating_icon, "Floating window"},
 };
 
@@ -996,6 +996,13 @@ bar_layout(Frame *f, cui_rect r, int layout, cui_color accent)
 
 enum { GroupPadding = 8, GroupGap = 9, SystemGap = 5, UsageIconSize = 18, UsageMinWidth = 16, LoadMinWidth = 18 };
 enum { TitleSearchWidth = 24, TitleStateIconSize = 17, TitleStateWidth = 19 };
+
+static int
+title_padding(const Config *c, enum ShellTitleState state)
+{
+	return config_px(c, TitleSearchWidth + (state == TitleNone ? 0 : TitleStateWidth));
+}
+
 static const char *metric_name[MetricControl] = {
 	[UsageCpu] = "CPU utilization", [UsageGpu] = "GPU utilization", [UsageRam] = "RAM utilization",
 	[MetricLoad] = "Load average", [MetricNetwork] = "Network activity", [MetricDisk] = "Disk activity",
@@ -1347,22 +1354,18 @@ bar_item_draw(Frame *f, ShellBar *bar, const ShellBarModel *m, enum BarItem kind
 	case BarTitle: {
 		cui_color ink = c->palette[SchemeTitle][ColFg];
 		glyph(f, 41, r.x+scale, r.y+(r.h-17*scale)/2, 17*scale, ActPalette, accent);
-		float pad = TitleSearchWidth*scale;
-		float size = fminf(TitleStateIconSize*scale, r.h);
-		for (int i = 0; i < TitleStateCount; ++i) {
-			if (!bar->title_state[i])
-				continue;
-			cui_rect symbol = {r.x+pad-scale, r.y+(r.h-size)/2, size, size};
-			icon(f, 43+i, symbol, title_indicators[i].icon, ink, &title_icon_states[i]);
+		enum ShellTitleState state = bar->title_state;
+		if (state != TitleNone) {
+			float size = fminf(TitleStateIconSize*scale, r.h);
+			cui_rect symbol = {r.x+(TitleSearchWidth-1)*scale, r.y+(r.h-size)/2, size, size};
+			icon(f, 43+state, symbol, title_indicators[state].icon, accent, &title_icon_states[state]);
 			if (m->title[0]) {
 				cui_rect hover = {symbol.x, r.y, TitleStateWidth*scale, r.h};
-				bar->tooltips[TooltipTitleState+i] = group_rect(f, hover);
+				bar->tooltips[TooltipTitleState+state] = group_rect(f, hover);
 			}
-			pad += TitleStateWidth*scale;
 		}
-		char title[256];
-		ellipsize(f->font, title, sizeof title, bar->title, r.w-pad, f->size, medium);
-		label(f, 42, (cui_rect){r.x+pad, r.y, r.w-pad, r.h}, title,
+		int pad = title_padding(c, state);
+		label(f, 42, (cui_rect){r.x+pad, r.y, r.w-pad, r.h}, bar->title,
 		      ink, f->size, medium, CUI_ALIGN_START);
 		if (m->title[0])
 			hit(f, r, ActPalette, 0);
@@ -1456,7 +1459,7 @@ shell_bar_draw(const ShellHost *host, const ShellFont *font, unsigned revision,
 		snprintf(bar->status, sizeof bar->status, "%s", m->status);
 	if (m->title[0]) {
 		snprintf(bar->title, sizeof bar->title, "%s", m->title);
-		memcpy(bar->title_state, m->title_state, sizeof bar->title_state);
+		bar->title_state = m->title_state;
 	}
 	ShellHit hover = shell_hit(bar->hits, bar->nhits, bar->hover_x, bar->hover_y);
 	int hovered = hover.action * (MAX_TAGS + 1) + hover.value;
@@ -1493,11 +1496,9 @@ shell_bar_draw(const ShellHost *host, const ShellFont *font, unsigned revision,
 	char status[512];
 	cui_text_color_span spans[64];
 	status_parse(bar->status, status, spans, c->palette[SchemeStatus][ColFg]);
-	int title_icons_width = 0;
-	for (int i = 0; i < TitleStateCount; ++i)
-		title_icons_width += bar->title_state[i] ? TitleStateWidth : 0;
 	int tags = tags_width(&f, m);
-	int title = bar->title[0] ? textwidth(&f, bar->title, size, medium) + (TitleSearchWidth+title_icons_width)*scale : 0;
+	int title_pad = title_padding(c, bar->title_state);
+	int title = bar->title[0] ? textwidth(&f, bar->title, size, medium) + title_pad : 0;
 	int statusw = status[0] ? textwidth(&f, status, size, mono) : 0;
 	if (m->title[0])
 		statusw = MIN(statusw, w/3);
@@ -1506,7 +1507,7 @@ shell_bar_draw(const ShellHost *host, const ShellFont *font, unsigned revision,
 	ItemSize sizes[BarItemCount] = {
 		[BarTags] = {tags, MIN(tags, config_px(c, 32)), 0},
 		[BarLayout] = {m->layout < 0 ? 0 : config_px(c, LayoutButtonWidth-6), m->layout < 0 ? 0 : config_px(c, 18), 0},
-		[BarTitle] = {title, MIN(config_px(c, 38+title_icons_width), title), 0},
+		[BarTitle] = {title, MIN(title_pad+config_px(c, 14), title), 0},
 		[BarStatus] = {statusw, MIN(statusw, config_px(c, 24)), 0},
 		[BarCpu] = {icon_size+system_gap+config_px(c, c->cpu_width), icon_size, 0},
 		[BarGpu] = {icon_size+system_gap+config_px(c, c->gpu_width), icon_size, 0},

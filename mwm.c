@@ -494,11 +494,18 @@ taglabel(int t, char *buf, size_t n)
 	return strlen(buf);
 }
 
+/* Sticky clients float without changing their independent floating state. */
+static int
+clientfloating(const Client *c)
+{
+	return c->isfloating || c->issticky;
+}
+
 /* next tiled client in `clients` order on monitor m showing tag t */
 Client *
 nexttiled(Client *c, int t)
 {
-	for (; c && (c->tag != t || c->isfloating || c->isfullscreen || !ISVISIBLE(c)); c = c->next)
+	for (; c && (c->tag != t || clientfloating(c) || c->isfullscreen || !ISVISIBLE(c)); c = c->next)
 		;
 	return c;
 }
@@ -617,7 +624,7 @@ applysizehints(Client *c, int *x, int *y, int *w, int *h, int interact)
 	}
 	if (*h < bh) *h = bh;
 	if (*w < bh) *w = bh;
-	if (settings.resizehints || c->isfloating) {
+	if (settings.resizehints || clientfloating(c)) {
 		if (!c->hintsvalid)
 			updatesizehints(c);
 		baseismin = c->basew == c->minw && c->baseh == c->minh;
@@ -686,13 +693,13 @@ cols(Monitor *m, int t)
 	int avail, base, extra, x, wcol, bw;
 
 	for (n = 0, c = clients; c; c = c->next)
-		if (c->tag == t && !c->isfloating && !c->isfullscreen && ISVISIBLE(c))
+		if (c->tag == t && !clientfloating(c) && !c->isfullscreen && ISVISIBLE(c))
 			n++;
 	if (n == 0)
 		return;
 	arr = ecalloc(n, sizeof(Client *));
 	for (i = 0, c = clients; c; c = c->next)
-		if (c->tag == t && !c->isfloating && !c->isfullscreen && ISVISIBLE(c))
+		if (c->tag == t && !clientfloating(c) && !c->isfullscreen && ISVISIBLE(c))
 			arr[i++] = c;
 
 	avail = m->ww - 2 * og - (int)(n - 1) * ig;
@@ -719,13 +726,13 @@ tile(Monitor *m, int t)
 	int mw, sx, sw, availh, base, extra, y, hh, bw;
 
 	for (n = 0, c = clients; c; c = c->next)
-		if (c->tag == t && !c->isfloating && !c->isfullscreen && ISVISIBLE(c))
+		if (c->tag == t && !clientfloating(c) && !c->isfullscreen && ISVISIBLE(c))
 			n++;
 	if (n == 0)
 		return;
 	arr = ecalloc(n, sizeof(Client *));
 	for (i = 0, c = clients; c; c = c->next)
-		if (c->tag == t && !c->isfloating && !c->isfullscreen && ISVISIBLE(c))
+		if (c->tag == t && !clientfloating(c) && !c->isfullscreen && ISVISIBLE(c))
 			arr[i++] = c;
 
 	nmm = tagstate[t].nmaster;
@@ -1162,7 +1169,7 @@ moveclientgeometry(Client *c, const Monitor *from, const Monitor *to)
 		c->oldy = oldy + dy;
 		c->oldw = oldw;
 		c->oldh = oldh;
-	} else if (c->isfloating || tagstate[c->tag].layout == 2) {
+	} else if (clientfloating(c) || tagstate[c->tag].layout == 2) {
 		int x = MAX(to->wx, MIN(c->x + dx, to->wx + to->ww - WIDTH(c)));
 		int y = MAX(to->wy, MIN(c->y + dy, to->wy + to->wh - HEIGHT(c)));
 		resizeclient(c, x, y, c->w, c->h);
@@ -1183,7 +1190,7 @@ sendmon(Client *c, int tag, int direction)
 	unsigned long old_size = 0;
 	/* Dragging already places the window where the pointer left it. */
 	if (direction && (leaving || arriving) && !c->issticky && config_motion_enabled(&settings)) {
-		int reflow = settings.window_reflow && !c->isfloating && !c->isfullscreen &&
+		int reflow = settings.window_reflow && !clientfloating(c) && !c->isfullscreen &&
 		             ((leaving && tagstate[c->tag].layout != 2) ||
 		              (arriving && tagstate[tag].layout != 2));
 		Monitor *m = leaving ? from : to;
@@ -1461,7 +1468,7 @@ zoom(void)
 {
 	Client *c = selmon->sel;
 
-	if (!c || c->isfloating || c->isfullscreen)
+	if (!c || clientfloating(c) || c->isfullscreen)
 		return;
 	detach(c);
 	attach(c); /* move to head -> becomes master */
@@ -1503,7 +1510,7 @@ movemouse(void)
 		XUngrabPointer(dpy, CurrentTime);
 		return;
 	}
-	if (!c->isfloating) {
+	if (!clientfloating(c)) {
 		c->isfloating = 1;
 		arrange(selmon);
 	}
@@ -1561,7 +1568,7 @@ resizemouse(void)
 	if (XGrabPointer(dpy, root, False, MOUSEMASK, GrabModeAsync, GrabModeAsync,
 	                 None, cursor[CurResize], CurrentTime) != GrabSuccess)
 		return;
-	if (!c->isfloating) {
+	if (!clientfloating(c)) {
 		c->isfloating = 1;
 		arrange(selmon);
 	}
@@ -1636,7 +1643,7 @@ winmove(int dx, int dy)
 
 	if (!c || c->isfullscreen)
 		return;
-	if (!c->isfloating) {
+	if (!clientfloating(c)) {
 		c->isfloating = 1;
 		arrange(selmon);
 	}
@@ -1651,7 +1658,7 @@ winresize(int dw, int dh)
 
 	if (!c || c->isfullscreen)
 		return;
-	if (!c->isfloating) {
+	if (!clientfloating(c)) {
 		c->isfloating = 1;
 		arrange(selmon);
 	}
@@ -1667,7 +1674,7 @@ wincenter(void)
 
 	if (!c || c->isfullscreen)
 		return;
-	if (!c->isfloating) {
+	if (!clientfloating(c)) {
 		c->isfloating = 1;
 		arrange(selmon);
 	}
@@ -1686,7 +1693,7 @@ togglefloating(void)
 	if (!c || c->isfullscreen)
 		return;
 	c->isfloating = !c->isfloating || c->isfixed;
-	if (c->isfloating)
+	if (clientfloating(c))
 		resize(c, c->x, c->y, c->w, c->h, 0);
 	arrange(selmon);
 }
@@ -1705,8 +1712,8 @@ togglesticky(void)
 	if (!c)
 		return;
 	c->issticky = !c->issticky;
-	if (c->issticky)
-		c->isfloating = 1;
+	if (!ISVISIBLE(c))
+		focus(NULL);
 	arrange(selmon);
 	drawbars();
 }
@@ -1792,7 +1799,7 @@ resizeclient(Client *c, int x, int y, int w, int h)
 	c->oldw = c->w; c->w = wc.width = w;
 	c->oldh = c->h; c->h = wc.height = h;
 	wc.border_width = c->bw;
-	if (reflow_compositor && c->win != reflow_new_window && !c->isfloating && !c->isfullscreen)
+	if (reflow_compositor && c->win != reflow_new_window && !clientfloating(c) && !c->isfullscreen)
 		motion_message(reflow_compositor, TileReflow, c->win, 0, 0, 0);
 	XConfigureWindow(dpy, c->win, CWX|CWY|CWWidth|CWHeight|CWBorderWidth, &wc);
 	configure(c);
@@ -1813,13 +1820,13 @@ restack(Monitor *m)
 	drawbar(m);
 	if (!m->sel)
 		return;
-	if (m->sel->isfloating || m->sel->isfullscreen)
+	if (clientfloating(m->sel) || m->sel->isfullscreen)
 		XRaiseWindow(dpy, m->sel->win);
 	/* raise the bar above tiled clients */
 	wc.stack_mode = Below;
 	wc.sibling = m->barwin;
 	for (c = fstack; c; c = c->snext)
-		if (!c->isfloating && ISVISIBLE(c) && clientmon(c) == m) {
+		if (!clientfloating(c) && ISVISIBLE(c) && clientmon(c) == m) {
 			XConfigureWindow(dpy, c->win, CWSibling|CWStackMode, &wc);
 			wc.sibling = c->win;
 		}
@@ -1835,7 +1842,7 @@ showhide(Client *c)
 		return;
 	if (ISVISIBLE(c)) {
 		XMoveWindow(dpy, c->win, c->x, c->y);
-		if ((tagstate[c->tag].layout == 2 || c->isfloating) && !c->isfullscreen)
+		if ((tagstate[c->tag].layout == 2 || clientfloating(c)) && !c->isfullscreen)
 			resize(c, c->x, c->y, c->w, c->h, 0);
 		showhide(c->snext);
 	} else {
@@ -1929,6 +1936,8 @@ paintbar(Monitor *m, time_t now, double tick, int separator)
 	if (!bar_level)
 		return;
 	const Client *c = m->sel;
+	/* Fullscreen temporarily sets isfloating for geometry and stacking. */
+	int floating = c && (c->isfullscreen ? c->oldstate : c->isfloating);
 	int owns_tray = systray && systray->monitor == m->num;
 	int tray_width = owns_tray ? systray->width : 0;
 	int inset = shell_bar_inset(&settings);
@@ -1941,9 +1950,7 @@ paintbar(Monitor *m, time_t now, double tick, int separator)
 		.tray_width = tray_width, .tray_shown = tray_width && systrayvisible && settings.showsystray,
 		.tag = m->seltag, .layout = m->seltag < 0 ? -1 : tagstate[m->seltag].layout,
 		.title = c ? c->name : "", .status = stext, .system = &system_stats,
-		/* Fullscreen temporarily sets isfloating for geometry and stacking. */
-		.title_state = {[TitleSticky] = c && c->issticky,
-		                [TitleFloating] = c && (c->isfullscreen ? c->oldstate : c->isfloating)},
+		.title_state = c && c->issticky ? TitleSticky : floating ? TitleFloating : TitleNone,
 		.controls = &controls, .clock_separator = separator,
 		.hidden = hidden_segments | (m->num == primary_monitor ? 0 : settings.primary_segments),
 	};
@@ -2285,7 +2292,7 @@ configurerequest(XEvent *e)
 	if ((c = wintoclient(ev->window))) {
 		if (ev->value_mask & CWBorderWidth)
 			c->bw = ev->border_width;
-		else if (c->isfloating) {
+		else if (clientfloating(c)) {
 			m = clientmon(c);
 			if (ev->value_mask & CWX) { c->oldx = c->x; c->x = (m ? m->mx : 0) + ev->x; }
 			if (ev->value_mask & CWY) { c->oldy = c->y; c->y = (m ? m->my : 0) + ev->y; }
@@ -2582,14 +2589,14 @@ dispatchcmd(int argc, char **argv, char *reply, size_t rsz)
 	} else if (EQ(verb, "swap")) {
 		/* swap focused window forward/back in the stack order */
 		Client *c = selmon->sel, *nb = NULL;
-		if (!c || c->isfloating) { snprintf(reply, rsz, "error: no tiled window"); return; }
+		if (!c || clientfloating(c)) { snprintf(reply, rsz, "error: no tiled window"); return; }
 		if (EQ(noun, "next")) {
 			nb = nexttiled(c->next, c->tag);
 			if (nb) { detach(c); attachafter(c, nb); }
 		} else if (EQ(noun, "prev")) {
 			Client *i;
 			for (i = clients; i && i != c; i = i->next)
-				if (i->tag == c->tag && !i->isfloating && ISVISIBLE(i)) nb = i;
+				if (i->tag == c->tag && !clientfloating(i) && ISVISIBLE(i)) nb = i;
 			if (nb) {
 				Client *before = NULL, *j;
 				for (j = clients; j && j != nb; j = j->next) before = j;
@@ -2713,7 +2720,7 @@ dispatchcmd(int argc, char **argv, char *reply, size_t rsz)
 		} else if (EQ(noun, "windows")) {
 			for (c = clients; c && n < rsz - 320; c = c->next)
 				n += snprintf(reply + n, rsz - n, "win 0x%lx tag=%d class=%s float=%d full=%d sticky=%d focused=%d \"%s\"\n",
-				              c->win, c->tag, c->class, c->isfloating, c->isfullscreen,
+				              c->win, c->tag, c->class, clientfloating(c), c->isfullscreen,
 				              c->issticky, c == selmon->sel, c->name);
 		} else if (EQ(noun, "monitors")) {
 			for (m = mons; m && n < rsz - 128; m = m->next)
@@ -2764,7 +2771,7 @@ static void
 arrange_after_client_change(Monitor *m, const Client *c, Window entering)
 {
 	if (running && !scanning_clients && m && c->tag == m->seltag && tagstate[c->tag].layout != 2 &&
-	    !c->isfloating && !c->isfullscreen && settings.window_reflow && config_motion_enabled(&settings))
+	    !clientfloating(c) && !c->isfullscreen && settings.window_reflow && config_motion_enabled(&settings))
 		reflow_compositor = XGetSelectionOwner(dpy, tag_slide_selection);
 	reflow_new_window = entering;
 	arrange(m);

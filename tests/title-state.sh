@@ -28,13 +28,15 @@ eventually() {
 window() { xdotool search --onlyvisible --name "^$1$"; }
 closed() { ! window "$1"; }
 no_tooltip() { ! xdotool search --onlyvisible --classname '^mwm-tooltip$'; }
-hover() { xdotool mousemove --window "$bar" "$1" 16; }
+hover() { xdotool mousemove --window "$bar" "$1" 24; }
 width() {
     xwininfo -id "$bar" -shape | awk '/Window shape extents:/ { split($4, n, "x"); print n[1] }'
 }
 width_is() { [ "$(width)" = "$1" ]; }
 title_visible() { measured=$(width); [ "${measured:-0}" -gt 0 ] && [ "$measured" -lt 300 ]; }
-focused() { "$control" query windows | grep -F "win $(cat "$1") " | grep -F 'focused=1'; }
+client_info() { "$control" query windows | grep -F "win $(cat "$1") "; }
+focused() { client_info "$1" | grep -F 'focused=1'; }
+flags() { client_info "$dir/first" | grep -F "float=$1 full=0 sticky=$2"; }
 
 cat > "$dir/config.ini" <<'EOF'
 [layout]
@@ -44,7 +46,7 @@ warpcursor = false
 barmargin = 0
 segments = title | |
 [theme]
-dpi = 96
+dpi = 144
 [system]
 tooltip_delay = 0
 [motion]
@@ -56,7 +58,7 @@ ${CC:-cc} -o "$dir/client" tests/restart-client.c -lX11
 wm_pid=$!
 eventually "$control" version
 xdotool mousemove 400 400
-"$dir/client" 'Window title' >"$dir/first" &
+"$dir/client" st >"$dir/first" &
 first_pid=$!
 eventually focused "$dir/first"
 bar=$(xdotool search --onlyvisible --classname '^mwm$')
@@ -64,32 +66,50 @@ eventually title_visible
 base=$(width)
 
 "$control" win toggle float
-hover 40
+hover 60
 eventually window 'Floating window'
-single=$(width)
-[ "$single" -gt "$base" ]
+# The 19px indicator at 150% DPI needs 29px so the full short title still fits.
+single=$((base+29))
+eventually width_is "$single"
 
-# The pointer stays in place while the sticky icon takes the first slot.
+# Sticky replaces the floating icon in the same slot.
 "$control" win toggle sticky
-eventually window 'Sticky across tags'
-eventually width_is "$((2*single-base))"
-hover 59
+sticky_tip='Sticky across tags \(floating\)'
+eventually window "$sticky_tip"
+eventually width_is "$single"
+hover 89
+eventually no_tooltip
+hover 60
+eventually window "$sticky_tip"
+"$control" win toggle sticky
+eventually flags 1 0
 eventually window 'Floating window'
 "$control" win toggle float
+eventually flags 0 0
 eventually no_tooltip
-eventually width_is "$single"
-hover 40
-eventually window 'Sticky across tags'
+eventually width_is "$base"
+
+# Pinning a tiled window floats it temporarily, even through a hot restart.
+"$control" win toggle sticky
+eventually flags 1 1
+eventually window "$sticky_tip"
+"$control" win move 16 12
+"$control" restart
+eventually flags 1 1
+bar=$(xdotool search --onlyvisible --classname '^mwm$')
+xdotool mousemove 400 400
+hover 60
+eventually window "$sticky_tip"
 
 # Identical titles still have independent indicators.
-"$dir/client" 'Window title' >"$dir/second" &
+"$dir/client" st >"$dir/second" &
 second_pid=$!
 eventually focused "$dir/second"
 eventually no_tooltip
 eventually width_is "$base"
 "$control" focus next
 eventually focused "$dir/first"
-eventually window 'Sticky across tags'
+eventually window "$sticky_tip"
 
 xdotool click 1
 eventually window 'mwm command palette'
@@ -97,6 +117,7 @@ eventually no_tooltip
 xdotool key Escape
 eventually closed 'mwm command palette'
 "$control" win toggle sticky
+eventually flags 0 0
 eventually width_is "$base"
 eventually no_tooltip
 

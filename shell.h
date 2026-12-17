@@ -81,7 +81,7 @@ typedef struct {
 	int load_valid, interval;
 } ShellSystem;
 
-enum { TitleSticky, TitleFloating, TitleStateCount };
+enum ShellTitleState { TitleNone = -1, TitleSticky, TitleFloating, TitleStateCount };
 enum { TooltipNone = -1, TooltipTitleState = MetricCount, TooltipCount = TooltipTitleState + TitleStateCount };
 
 typedef struct {
@@ -100,7 +100,7 @@ typedef struct {
 	cui_chart_state usage_charts[UsageCount];
 	cui_rect tooltips[TooltipCount];
 	char status[512], title[256];
-	int title_state[TitleStateCount];
+	enum ShellTitleState title_state;
 } ShellBar;
 
 typedef struct {
@@ -122,7 +122,7 @@ typedef struct {
 	int tag, ntags, layout;
 	ShellTag tags[MAX_TAGS];
 	const char *title, *status;
-	int title_state[TitleStateCount];
+	enum ShellTitleState title_state;
 	const ShellSystem *system;
 	const Controls *controls;
 	unsigned hidden;
