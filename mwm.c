@@ -70,6 +70,8 @@ enum { MwmMsg, MwmCmd, MwmReply, MwmLast }; /* IPC atoms */
 typedef struct Monitor Monitor;
 typedef struct Client Client;
 
+enum WindowMode { WindowNormal, WindowFloating, WindowSticky };
+
 typedef struct {
 	char connector[64];
 	uint64_t edid;
@@ -84,7 +86,8 @@ struct Client {
 	int basew, baseh, incw, inch, maxw, maxh, minw, minh, hintsvalid;
 	int bw, oldbw;
 	int tag;
-	int isfixed, isfloating, isurgent, neverfocus, oldstate, isfullscreen, issticky;
+	int isurgent, neverfocus, isfullscreen;
+	enum WindowMode mode;
 	int depth; /* XEmbed icon depth */
 	Window tray_slot; /* matching-visual parent, when different from the tray */
 	Client *next;   /* attach/tile order (global list) */
@@ -274,9 +277,8 @@ static int taglabel(int t, char *buf, size_t n);
 static void tile(Monitor *m, int t);
 static void togglebar(void);
 static void toggletraybar(void);
-static void togglefloating(void);
 static void togglefullscreen(void);
-static void togglesticky(void);
+static void togglewindowmode(enum WindowMode mode);
 static void unfocus(Client *c, int setfocus);
 static void unmanage(Client *c, int destroyed);
 static void unmapnotify(XEvent *e);
@@ -470,7 +472,7 @@ int
 isvisible(const Client *c)
 {
 	Monitor *o = montag(c->tag);
-	return o && (o->seltag == c->tag || c->issticky);
+	return o && (o->seltag == c->tag || c->mode == WindowSticky);
 }
 
 int
@@ -494,18 +496,17 @@ taglabel(int t, char *buf, size_t n)
 	return strlen(buf);
 }
 
-/* Sticky clients float without changing their independent floating state. */
 static int
 clientfloating(const Client *c)
 {
-	return c->isfloating || c->issticky;
+	return c->mode != WindowNormal || c->isfullscreen;
 }
 
 /* next tiled client in `clients` order on monitor m showing tag t */
 Client *
 nexttiled(Client *c, int t)
 {
-	for (; c && (c->tag != t || clientfloating(c) || c->isfullscreen || !ISVISIBLE(c)); c = c->next)
+	for (; c && (c->tag != t || clientfloating(c) || !ISVISIBLE(c)); c = c->next)
 		;
 	return c;
 }
@@ -549,7 +550,7 @@ applyrules(Client *c)
 	Atom wt;
 	XClassHint ch = { NULL, NULL };
 
-	c->isfloating = 0;
+	c->mode = WindowNormal;
 	c->tag = -1;
 	wt = getatomprop(c, netatom[NetWMWindowType]);
 	updateclass(c, &ch);
@@ -565,7 +566,7 @@ applyrules(Client *c)
 		&& (!r->instance[0] || ci_strstr(instance, r->instance))
 		&& (!r->type[0] || (wt != None && wt == XInternAtom(dpy, type, False)))) {
 			if (r->floating >= 0)
-				c->isfloating = r->floating;
+				c->mode = r->floating ? WindowFloating : WindowNormal;
 			if (r->tag[0]) {
 				int t = settag(r->tag, -1);
 				if (t >= 0)
@@ -693,13 +694,13 @@ cols(Monitor *m, int t)
 	int avail, base, extra, x, wcol, bw;
 
 	for (n = 0, c = clients; c; c = c->next)
-		if (c->tag == t && !clientfloating(c) && !c->isfullscreen && ISVISIBLE(c))
+		if (c->tag == t && !clientfloating(c) && ISVISIBLE(c))
 			n++;
 	if (n == 0)
 		return;
 	arr = ecalloc(n, sizeof(Client *));
 	for (i = 0, c = clients; c; c = c->next)
-		if (c->tag == t && !clientfloating(c) && !c->isfullscreen && ISVISIBLE(c))
+		if (c->tag == t && !clientfloating(c) && ISVISIBLE(c))
 			arr[i++] = c;
 
 	avail = m->ww - 2 * og - (int)(n - 1) * ig;
@@ -726,13 +727,13 @@ tile(Monitor *m, int t)
 	int mw, sx, sw, availh, base, extra, y, hh, bw;
 
 	for (n = 0, c = clients; c; c = c->next)
-		if (c->tag == t && !clientfloating(c) && !c->isfullscreen && ISVISIBLE(c))
+		if (c->tag == t && !clientfloating(c) && ISVISIBLE(c))
 			n++;
 	if (n == 0)
 		return;
 	arr = ecalloc(n, sizeof(Client *));
 	for (i = 0, c = clients; c; c = c->next)
-		if (c->tag == t && !clientfloating(c) && !c->isfullscreen && ISVISIBLE(c))
+		if (c->tag == t && !clientfloating(c) && ISVISIBLE(c))
 			arr[i++] = c;
 
 	nmm = tagstate[t].nmaster;
@@ -1085,7 +1086,7 @@ begin_tag_slide(const Monitor *m, int from, int to, int direction)
 		return None;
 	int count = 0;
 	for (Client *c = clients; c; c = c->next)
-		if (!c->issticky && (c->tag == from || c->tag == to))
+		if (c->mode != WindowSticky && (c->tag == from || c->tag == to))
 			++count;
 	if (count == 0 || count > 4096)
 		return None;
@@ -1095,7 +1096,7 @@ begin_tag_slide(const Monitor *m, int from, int to, int direction)
 	motion_message(compositor, TagSlideBegin, m->mx, m->my, size,
 	               direction * settings.tag_slide_duration);
 	for (Client *c = clients; c; c = c->next)
-		if (!c->issticky && (c->tag == from || c->tag == to))
+		if (c->mode != WindowSticky && (c->tag == from || c->tag == to))
 			motion_message(compositor, TagSlideWindow, c->win, c->tag == from, c->x, c->y);
 	return compositor;
 }
@@ -1189,8 +1190,8 @@ sendmon(Client *c, int tag, int direction)
 	int transfer = 0;
 	unsigned long old_size = 0;
 	/* Dragging already places the window where the pointer left it. */
-	if (direction && (leaving || arriving) && !c->issticky && config_motion_enabled(&settings)) {
-		int reflow = settings.window_reflow && !clientfloating(c) && !c->isfullscreen &&
+	if (direction && (leaving || arriving) && c->mode != WindowSticky && config_motion_enabled(&settings)) {
+		int reflow = settings.window_reflow && !clientfloating(c) &&
 		             ((leaving && tagstate[c->tag].layout != 2) ||
 		              (arriving && tagstate[tag].layout != 2));
 		Monitor *m = leaving ? from : to;
@@ -1268,7 +1269,7 @@ begin_tag_monitor_slide(const Monitor *from, const Monitor *to, int reveal)
 		int role;
 		if (c->tag == from->seltag)
 			role = TagWindowMoving;
-		else if (c->issticky)
+		else if (c->mode == WindowSticky)
 			continue;
 		else if (c->tag == reveal)
 			role = TagWindowReveal;
@@ -1468,7 +1469,7 @@ zoom(void)
 {
 	Client *c = selmon->sel;
 
-	if (!c || clientfloating(c) || c->isfullscreen)
+	if (!c || clientfloating(c))
 		return;
 	detach(c);
 	attach(c); /* move to head -> becomes master */
@@ -1511,7 +1512,7 @@ movemouse(void)
 		return;
 	}
 	if (!clientfloating(c)) {
-		c->isfloating = 1;
+		c->mode = WindowFloating;
 		arrange(selmon);
 	}
 	do {
@@ -1569,7 +1570,7 @@ resizemouse(void)
 	                 None, cursor[CurResize], CurrentTime) != GrabSuccess)
 		return;
 	if (!clientfloating(c)) {
-		c->isfloating = 1;
+		c->mode = WindowFloating;
 		arrange(selmon);
 	}
 	XWarpPointer(dpy, None, c->win, 0, 0, 0, 0, c->w + c->bw - 1, c->h + c->bw - 1);
@@ -1644,7 +1645,7 @@ winmove(int dx, int dy)
 	if (!c || c->isfullscreen)
 		return;
 	if (!clientfloating(c)) {
-		c->isfloating = 1;
+		c->mode = WindowFloating;
 		arrange(selmon);
 	}
 	resize(c, c->x + dx, c->y + dy, c->w, c->h, 1);
@@ -1659,7 +1660,7 @@ winresize(int dw, int dh)
 	if (!c || c->isfullscreen)
 		return;
 	if (!clientfloating(c)) {
-		c->isfloating = 1;
+		c->mode = WindowFloating;
 		arrange(selmon);
 	}
 	resize(c, c->x, c->y, MAX(c->w + dw, 1), MAX(c->h + dh, 1), 1);
@@ -1675,7 +1676,7 @@ wincenter(void)
 	if (!c || c->isfullscreen)
 		return;
 	if (!clientfloating(c)) {
-		c->isfloating = 1;
+		c->mode = WindowFloating;
 		arrange(selmon);
 	}
 	m = clientmon(c);
@@ -1686,36 +1687,25 @@ wincenter(void)
 }
 
 void
-togglefloating(void)
-{
-	Client *c = selmon->sel;
-
-	if (!c || c->isfullscreen)
-		return;
-	c->isfloating = !c->isfloating || c->isfixed;
-	if (clientfloating(c))
-		resize(c, c->x, c->y, c->w, c->h, 0);
-	arrange(selmon);
-}
-
-void
 togglefullscreen(void)
 {
 	if (selmon->sel)
 		setfullscreen(selmon->sel, !selmon->sel->isfullscreen);
 }
 
-void
-togglesticky(void)
+static void
+togglewindowmode(enum WindowMode mode)
 {
 	Client *c = selmon->sel;
 	if (!c)
 		return;
-	c->issticky = !c->issticky;
+	enum WindowMode next = c->mode == mode ? WindowNormal : mode;
+	if (next == c->mode)
+		return;
+	c->mode = next;
 	if (!ISVISIBLE(c))
 		focus(NULL);
 	arrange(selmon);
-	drawbars();
 }
 
 void
@@ -1743,10 +1733,8 @@ setfullscreen(Client *c, int fullscreen)
 		XChangeProperty(dpy, c->win, netatom[NetWMState], XA_ATOM, 32,
 		                PropModeReplace, (unsigned char*)&netatom[NetWMFullscreen], 1);
 		c->isfullscreen = 1;
-		c->oldstate = c->isfloating;
 		c->oldbw = c->bw;
 		c->bw = 0;
-		c->isfloating = 1;
 		if (m) {
 			clearround(c->win);
 			resizeclient(c, m->mx, m->my, m->mw, m->mh);
@@ -1756,7 +1744,6 @@ setfullscreen(Client *c, int fullscreen)
 		XChangeProperty(dpy, c->win, netatom[NetWMState], XA_ATOM, 32,
 		                PropModeReplace, (unsigned char*)0, 0);
 		c->isfullscreen = 0;
-		c->isfloating = c->oldstate;
 		c->bw = c->oldbw;
 		c->x = c->oldx;
 		c->y = c->oldy;
@@ -1799,7 +1786,7 @@ resizeclient(Client *c, int x, int y, int w, int h)
 	c->oldw = c->w; c->w = wc.width = w;
 	c->oldh = c->h; c->h = wc.height = h;
 	wc.border_width = c->bw;
-	if (reflow_compositor && c->win != reflow_new_window && !clientfloating(c) && !c->isfullscreen)
+	if (reflow_compositor && c->win != reflow_new_window && !clientfloating(c))
 		motion_message(reflow_compositor, TileReflow, c->win, 0, 0, 0);
 	XConfigureWindow(dpy, c->win, CWX|CWY|CWWidth|CWHeight|CWBorderWidth, &wc);
 	configure(c);
@@ -1820,7 +1807,7 @@ restack(Monitor *m)
 	drawbar(m);
 	if (!m->sel)
 		return;
-	if (clientfloating(m->sel) || m->sel->isfullscreen)
+	if (clientfloating(m->sel))
 		XRaiseWindow(dpy, m->sel->win);
 	/* raise the bar above tiled clients */
 	wc.stack_mode = Below;
@@ -1936,8 +1923,6 @@ paintbar(Monitor *m, time_t now, double tick, int separator)
 	if (!bar_level)
 		return;
 	const Client *c = m->sel;
-	/* Fullscreen temporarily sets isfloating for geometry and stacking. */
-	int floating = c && (c->isfullscreen ? c->oldstate : c->isfloating);
 	int owns_tray = systray && systray->monitor == m->num;
 	int tray_width = owns_tray ? systray->width : 0;
 	int inset = shell_bar_inset(&settings);
@@ -1950,7 +1935,8 @@ paintbar(Monitor *m, time_t now, double tick, int separator)
 		.tray_width = tray_width, .tray_shown = tray_width && systrayvisible && settings.showsystray,
 		.tag = m->seltag, .layout = m->seltag < 0 ? -1 : tagstate[m->seltag].layout,
 		.title = c ? c->name : "", .status = stext, .system = &system_stats,
-		.title_state = c && c->issticky ? TitleSticky : floating ? TitleFloating : TitleNone,
+		.title_state = c && c->mode == WindowSticky ? TitleSticky
+		               : c && c->mode == WindowFloating ? TitleFloating : TitleNone,
 		.controls = &controls, .clock_separator = separator,
 		.hidden = hidden_segments | (m->num == primary_monitor ? 0 : settings.primary_segments),
 	};
@@ -2416,9 +2402,10 @@ propertynotify(XEvent *e)
 		switch (ev->atom) {
 		default: break;
 		case XA_WM_TRANSIENT_FOR:
-			if (!c->isfloating && (XGetTransientForHint(dpy, c->win, &trans)) &&
-			    (c->isfloating = (wintoclient(trans)) != NULL))
+			if (!clientfloating(c) && XGetTransientForHint(dpy, c->win, &trans) && wintoclient(trans)) {
+				c->mode = WindowFloating;
 				arrange(clientmon(c));
+			}
 			break;
 		case XA_WM_NORMAL_HINTS:
 			c->hintsvalid = 0;
@@ -2665,12 +2652,18 @@ dispatchcmd(int argc, char **argv, char *reply, size_t rsz)
 		} else if (EQ(noun, "tag")) {
 			if (argc > 2) movewintotag(argv[2]);
 			else { snprintf(reply, rsz, "error: win tag <name>"); return; }
-		} else if (EQ(noun, "toggle")) {
-			if (EQ(ARG(2), "float")) togglefloating();
-			else if (EQ(ARG(2), "full")) togglefullscreen();
-			else if (EQ(ARG(2), "sticky")) togglesticky();
-			else { snprintf(reply, rsz, "error: win toggle float|full|sticky"); return; }
-		} else { snprintf(reply, rsz, "error: win close|tag|toggle ..."); return; }
+		} else if (EQ(noun, "mode") || EQ(noun, "toggle")) {
+			int legacy = EQ(noun, "toggle");
+			if (EQ(ARG(2), "normal") && !legacy) togglewindowmode(WindowNormal);
+			else if (EQ(ARG(2), "float")) togglewindowmode(WindowFloating);
+			else if (EQ(ARG(2), "sticky")) togglewindowmode(WindowSticky);
+			else if (EQ(ARG(2), "full") && legacy) togglefullscreen();
+			else {
+				snprintf(reply, rsz, "%s", legacy ? "error: win toggle float|full|sticky"
+				                                   : "error: win mode normal|float|sticky");
+				return;
+			}
+		} else { snprintf(reply, rsz, "error: win close|tag|mode|toggle|move|resize|center ..."); return; }
 	} else if (EQ(verb, "kill")) {
 		killfocused();
 	} else if (EQ(verb, "palette")) {
@@ -2721,7 +2714,7 @@ dispatchcmd(int argc, char **argv, char *reply, size_t rsz)
 			for (c = clients; c && n < rsz - 320; c = c->next)
 				n += snprintf(reply + n, rsz - n, "win 0x%lx tag=%d class=%s float=%d full=%d sticky=%d focused=%d \"%s\"\n",
 				              c->win, c->tag, c->class, clientfloating(c), c->isfullscreen,
-				              c->issticky, c == selmon->sel, c->name);
+				              c->mode == WindowSticky, c == selmon->sel, c->name);
 		} else if (EQ(noun, "monitors")) {
 			for (m = mons; m && n < rsz - 128; m = m->next)
 				n += snprintf(reply + n, rsz - n, "mon %d %dx%d+%d+%d seltag=%d sel=%d\n",
@@ -2752,7 +2745,7 @@ dispatchcmd(int argc, char **argv, char *reply, size_t rsz)
 		    "  gap +5|-5|<px> | bar toggle|show|hide\n"
 		    "  traybar toggle|show|hide\n"
 		    "  segment list | show|hide|toggle <name>\n"
-		    "  win close | win tag <name> | win toggle float|full|sticky\n"
+		    "  win close | win tag <name> | win mode normal|float|sticky | win toggle full\n"
 		    "  win move <dx> <dy> | win resize <dw> <dh> | win center\n"
 		    "  query tags|windows|monitors|layout|state\n"
 		    "  palette [toggle] | reload (config.ini + Xresources) | restart | quit | version\n"
@@ -2771,7 +2764,7 @@ static void
 arrange_after_client_change(Monitor *m, const Client *c, Window entering)
 {
 	if (running && !scanning_clients && m && c->tag == m->seltag && tagstate[c->tag].layout != 2 &&
-	    !clientfloating(c) && !c->isfullscreen && settings.window_reflow && config_motion_enabled(&settings))
+	    !clientfloating(c) && settings.window_reflow && config_motion_enabled(&settings))
 		reflow_compositor = XGetSelectionOwner(dpy, tag_slide_selection);
 	reflow_new_window = entering;
 	arrange(m);
@@ -2797,7 +2790,7 @@ manage(Window w, XWindowAttributes *wa)
 	updatetitle(c);
 	if (XGetTransientForHint(dpy, w, &trans) && (t = wintoclient(trans))) {
 		c->tag = t->tag;
-		c->isfloating = 1;
+		c->mode = WindowFloating;
 	} else {
 		applyrules(c);
 	}
@@ -2823,7 +2816,7 @@ manage(Window w, XWindowAttributes *wa)
 	updatewmhints(c);
 
 	/* center floating windows */
-	if (c->isfloating) {
+	if (clientfloating(c)) {
 		c->x = m->wx + (m->ww - WIDTH(c)) / 2;
 		c->y = m->wy + (m->wh - HEIGHT(c)) / 2;
 	}
@@ -2890,8 +2883,8 @@ updatewindowtype(Client *c)
 
 	if (state == netatom[NetWMFullscreen])
 		setfullscreen(c, 1);
-	if (wtype == netatom[NetWMWindowTypeDialog] && !c->isfloating) {
-		c->isfloating = 1;
+	if (wtype == netatom[NetWMWindowTypeDialog] && !clientfloating(c)) {
+		c->mode = WindowFloating;
 		drawbar(clientmon(c));
 	}
 }
@@ -2954,7 +2947,6 @@ updatesizehints(Client *c)
 		c->maxa = (float)size.max_aspect.x / size.max_aspect.y;
 	} else
 		c->maxa = c->mina = 0.0;
-	c->isfixed = (c->maxw && c->maxh && c->maxw == c->minw && c->maxh == c->minh);
 	c->hintsvalid = 1;
 }
 
@@ -3047,7 +3039,7 @@ dockicon(Window icon, const XWindowAttributes *wa, Client **link)
 	c->next = *link;
 	*link = c;
 	c->oldbw = wa->border_width;
-	c->isfloating = 1;
+	c->mode = WindowFloating;
 	updatesizehints(c);
 	updatesystrayicongeom(c, wa->width, wa->height);
 
@@ -4449,8 +4441,8 @@ save_session(FILE *file, Window requestor)
 		RestartClient saved = {
 			.win = c->win, .tag = c->tag, .x = c->x, .y = c->y, .w = c->w, .h = c->h,
 			.oldx = c->oldx, .oldy = c->oldy, .oldw = c->oldw, .oldh = c->oldh,
-			.bw = c->bw, .oldbw = c->oldbw, .floating = c->isfloating,
-			.fullscreen = c->isfullscreen, .sticky = c->issticky, .oldstate = c->oldstate,
+			.bw = c->bw, .oldbw = c->oldbw, .floating = clientfloating(c),
+			.fullscreen = c->isfullscreen, .sticky = c->mode == WindowSticky, .oldstate = c->mode != WindowNormal,
 			.urgent = c->isurgent,
 		};
 		if (fwrite(&saved, sizeof saved, 1, file) != 1)
@@ -4627,10 +4619,10 @@ restore_client(const RestartClient *saved)
 	c->oldx = saved->oldx; c->oldy = saved->oldy; c->oldw = saved->oldw; c->oldh = saved->oldh;
 	c->bw = saved->fullscreen ? 0 : config_px(&settings, settings.borderpx);
 	c->oldbw = saved->fullscreen ? config_px(&settings, settings.borderpx) : saved->oldbw;
-	c->isfloating = saved->floating;
 	c->isfullscreen = saved->fullscreen;
-	c->issticky = saved->sticky;
-	c->oldstate = saved->oldstate;
+	/* v1 used a separate sticky flag and temporarily set floating for fullscreen. */
+	int floating = saved->fullscreen ? saved->oldstate : saved->floating;
+	c->mode = saved->sticky ? WindowSticky : floating ? WindowFloating : WindowNormal;
 	updatetitle(c);
 	XClassHint ch = {0};
 	updateclass(c, &ch);

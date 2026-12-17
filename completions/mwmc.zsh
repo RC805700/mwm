@@ -73,8 +73,11 @@ _mwmc() {
             esac ;;
         win)
             case $CURRENT in
-            2) _values 'action' close tag toggle move resize center ;;
-            3) [[ $words[2] == toggle ]] && _values 'state' float full sticky ;;
+            2) _values 'action' close tag mode toggle move resize center ;;
+            3) case $words[2] in
+                mode) _values 'mode' normal float sticky ;;
+                toggle) _values 'state' float full sticky ;;
+                esac ;;
             esac ;;
         query)   (( CURRENT == 2 )) && _values 'query' tags windows monitors layout state ;;
         palette) (( CURRENT == 2 )) && _values 'action' toggle ;;

@@ -995,12 +995,12 @@ bar_layout(Frame *f, cui_rect r, int layout, cui_color accent)
 }
 
 enum { GroupPadding = 8, GroupGap = 9, SystemGap = 5, UsageIconSize = 18, UsageMinWidth = 16, LoadMinWidth = 18 };
-enum { TitleSearchWidth = 24, TitleStateIconSize = 17, TitleStateWidth = 19 };
+enum { TitleStateIconSize = 17, TitleStateWidth = 19 };
 
 static int
 title_padding(const Config *c, enum ShellTitleState state)
 {
-	return config_px(c, TitleSearchWidth + (state == TitleNone ? 0 : TitleStateWidth));
+	return state == TitleNone ? 0 : config_px(c, TitleStateWidth);
 }
 
 static const char *metric_name[MetricControl] = {
@@ -1353,11 +1353,10 @@ bar_item_draw(Frame *f, ShellBar *bar, const ShellBarModel *m, enum BarItem kind
 		break;
 	case BarTitle: {
 		cui_color ink = c->palette[SchemeTitle][ColFg];
-		glyph(f, 41, r.x+scale, r.y+(r.h-17*scale)/2, 17*scale, ActPalette, accent);
 		enum ShellTitleState state = bar->title_state;
 		if (state != TitleNone) {
 			float size = fminf(TitleStateIconSize*scale, r.h);
-			cui_rect symbol = {r.x+(TitleSearchWidth-1)*scale, r.y+(r.h-size)/2, size, size};
+			cui_rect symbol = {r.x, r.y+(r.h-size)/2, size, size};
 			icon(f, 43+state, symbol, title_indicators[state].icon, accent, &title_icon_states[state]);
 			if (m->title[0]) {
 				cui_rect hover = {symbol.x, r.y, TitleStateWidth*scale, r.h};

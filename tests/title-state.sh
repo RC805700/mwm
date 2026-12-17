@@ -36,7 +36,7 @@ width_is() { [ "$(width)" = "$1" ]; }
 title_visible() { measured=$(width); [ "${measured:-0}" -gt 0 ] && [ "$measured" -lt 300 ]; }
 client_info() { "$control" query windows | grep -F "win $(cat "$1") "; }
 focused() { client_info "$1" | grep -F 'focused=1'; }
-flags() { client_info "$dir/first" | grep -F "float=$1 full=0 sticky=$2"; }
+flags() { client_info "$dir/first" | grep -F "float=$1 full=${3:-0} sticky=$2"; }
 
 cat > "$dir/config.ini" <<'EOF'
 [layout]
@@ -65,32 +65,32 @@ bar=$(xdotool search --onlyvisible --classname '^mwm$')
 eventually title_visible
 base=$(width)
 
-"$control" win toggle float
-hover 60
+"$control" win mode float
+hover 24
 eventually window 'Floating window'
 # The 19px indicator at 150% DPI needs 29px so the full short title still fits.
 single=$((base+29))
 eventually width_is "$single"
 
 # Sticky replaces the floating icon in the same slot.
-"$control" win toggle sticky
+"$control" win mode sticky
 sticky_tip='Sticky across tags \(floating\)'
 eventually window "$sticky_tip"
 eventually width_is "$single"
-hover 89
+hover 48
 eventually no_tooltip
-hover 60
+hover 24
 eventually window "$sticky_tip"
-"$control" win toggle sticky
+"$control" win mode float
 eventually flags 1 0
 eventually window 'Floating window'
-"$control" win toggle float
+"$control" win mode float
 eventually flags 0 0
 eventually no_tooltip
 eventually width_is "$base"
 
-# Pinning a tiled window floats it temporarily, even through a hot restart.
-"$control" win toggle sticky
+# The active mode survives a hot restart.
+"$control" win mode sticky
 eventually flags 1 1
 eventually window "$sticky_tip"
 "$control" win move 16 12
@@ -98,7 +98,7 @@ eventually window "$sticky_tip"
 eventually flags 1 1
 bar=$(xdotool search --onlyvisible --classname '^mwm$')
 xdotool mousemove 400 400
-hover 60
+hover 24
 eventually window "$sticky_tip"
 
 # Identical titles still have independent indicators.
@@ -111,12 +111,23 @@ eventually width_is "$base"
 eventually focused "$dir/first"
 eventually window "$sticky_tip"
 
+"$control" win mode sticky
+eventually flags 0 0
+eventually width_is "$base"
+eventually no_tooltip
+
+# The plain title still opens the palette without a magnifying glass.
+hover "$((base/2))"
 xdotool click 1
 eventually window 'mwm command palette'
 eventually no_tooltip
 xdotool key Escape
 eventually closed 'mwm command palette'
-"$control" win toggle sticky
+"$control" win mode sticky
+eventually flags 1 1
+"$control" win mode normal
+eventually flags 0 0
+"$control" win mode normal
 eventually flags 0 0
 eventually width_is "$base"
 eventually no_tooltip
@@ -125,7 +136,12 @@ eventually no_tooltip
 eventually width_is "$base"
 "$control" win toggle full
 eventually width_is "$base"
+"$control" win mode float
+eventually flags 1 0 1
 "$control" win toggle full
+eventually flags 1 0
+"$control" win mode normal
+eventually flags 0 0
 
 if grep -F 'CUI frame failed' "$dir/wm.log"; then exit 1; fi
 printf 'Window title indicators and tooltips passed.\n'

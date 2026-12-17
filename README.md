@@ -45,8 +45,8 @@ Geist and Geist Mono with an Xresources palette and a Runware-generated Alpine w
 - **CUI bar and panels** with Geist and Geist Mono, rounded segments, animated
   tag selection, a monthly calendar, world clocks and a timer.
 - **Window title indicators** show a pushpin for sticky or overlapping windows
-  for floating. Sticky windows float while pinned and return to their previous
-  floating setting when unpinned. Hover over the icon for its label.
+  for floating. Sticky windows float across tags on their monitor. Hover over
+  the icon for its label.
 - **GPU-composited motion** for tag switches, window transfers, and tiled
   layout changes with the optional Picom patch.
 - **XEmbed system tray** styled alongside the other segments.
@@ -177,7 +177,8 @@ mwmc master ratio +0.05|-0.05|<f>    # master width fraction
 mwmc gap +5|-5|<px>                  # window gaps
 
 # WINDOW state & floating geometry
-mwmc win toggle float|full|sticky
+mwmc win mode normal|float|sticky    # repeat the active mode to return to normal
+mwmc win toggle full                # fullscreen
 mwmc win tag <name>                  # (alias of `move win <tag>`)
 mwmc win move <dx> <dy>              # nudge a floating window (auto-floats it)
 mwmc win resize <dw> <dh>            # grow/shrink a floating window
@@ -221,8 +222,13 @@ super + j            mwmc focus next
 super + {1-9}        mwmc focus tag {1-9}
 super + shift + {1-9} mwmc move win {1-9}
 super + t            mwmc layout cols
+super + ctrl + shift + {n,f,s} mwmc win mode {normal,float,sticky}
 super + shift + q    mwmc quit
 ```
+
+Normal windows follow the tag's layout. The floating and sticky shortcuts
+switch directly to their mode. Press the active shortcut again to return to
+normal. The normal shortcut always selects normal.
 
 ## Tags & monitors
 

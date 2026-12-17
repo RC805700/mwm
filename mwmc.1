@@ -106,8 +106,16 @@ close the focused window.
 .B win tag \fIname\fB
 move the focused window to a named/numbered tag.
 .TP
-.B win toggle float|full|sticky
-toggle the floating, fullscreen, or sticky state of the focused window.
+.B win mode normal|float|sticky
+select the focused window's mode. Normal follows the tag's layout, float
+floats on the window's tag, and sticky floats across tags on its monitor.
+Selecting the active mode again returns to normal.
+.TP
+.B win toggle full
+toggle fullscreen. The float and sticky arguments are aliases for the
+corresponding
+.B win mode
+commands.
 .TP
 .B win move \fIdx dy\fB
 nudge a floating window by the given pixel offsets (auto\-floats it first).

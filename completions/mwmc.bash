@@ -71,8 +71,11 @@ _mwmc()
         esac ;;
     win)
         case "$cword" in
-        2) COMPREPLY=( $(compgen -W "close tag toggle move resize center" -- "$cur") ) ;;
-        3) [ "$sub" = toggle ] && COMPREPLY=( $(compgen -W "float full sticky" -- "$cur") ) ;;
+        2) COMPREPLY=( $(compgen -W "close tag mode toggle move resize center" -- "$cur") ) ;;
+        3) case "$sub" in
+            mode) COMPREPLY=( $(compgen -W "normal float sticky" -- "$cur") ) ;;
+            toggle) COMPREPLY=( $(compgen -W "float full sticky" -- "$cur") ) ;;
+            esac ;;
         esac ;;
     query)
         [ "$cword" -eq 2 ] && COMPREPLY=( $(compgen -W "tags windows monitors layout state" -- "$cur") ) ;;
