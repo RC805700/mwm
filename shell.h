@@ -62,7 +62,7 @@ typedef struct {
 	double started;
 } ShellPopupExit;
 
-enum { MetricNone = -1, UsageCpu, UsageGpu, UsageRam, UsageCount, MetricLoad = UsageCount,
+enum { UsageCpu, UsageGpu, UsageRam, UsageCount, MetricLoad = UsageCount,
        MetricNetwork, MetricDisk,
        MetricControl, MetricCount = MetricControl + ControlCount };
 enum { USAGE_CHART_HEIGHT = 22, LoadPeriods = 3 };
@@ -82,6 +82,7 @@ typedef struct {
 } ShellSystem;
 
 enum { TitleSticky, TitleFloating, TitleStateCount };
+enum { TooltipNone = -1, TooltipTitleState = MetricCount, TooltipCount = TooltipTitleState + TitleStateCount };
 
 typedef struct {
 	ShellSurface surface;
@@ -97,7 +98,7 @@ typedef struct {
 	ShellReveal segment_reveal[MAX_BAR_SEGMENTS];
 	int tray_x, tray_clip_x, tray_clip_width;
 	cui_chart_state usage_charts[UsageCount];
-	cui_rect metrics[MetricCount];
+	cui_rect tooltips[TooltipCount];
 	char status[512], title[256];
 	int title_state[TitleStateCount];
 } ShellBar;
@@ -106,7 +107,7 @@ typedef struct {
 	ShellSurface surface;
 	ShellPopupExit exit;
 	Window win;
-	int mapped, dirty, offset;
+	int mapped, dirty, offset, target;
 	double opened;
 	cui_rect geometry;
 } ShellTooltip;
@@ -204,13 +205,13 @@ ShellHit shell_hit(const ShellHit *, int count, int x, int y);
 int shell_bar_draw(const ShellHost *, const ShellFont *, unsigned revision,
                     const Config *, ShellBar *, Window, const ShellBarModel *,
                     const ShellTimer *, time_t now, double tick);
-int shell_bar_metric(const ShellBar *, int x, int y);
+int shell_bar_tooltip(const ShellBar *, int x, int y);
 void shell_tooltip_hide(const ShellHost *, const Config *, ShellTooltip *);
 void shell_tooltip_close(const ShellHost *, ShellTooltip *);
 int shell_tooltip_motion(const ShellHost *, const Config *, ShellTooltip *, double now, int frame);
 void shell_tooltip_draw(const ShellHost *, const ShellFont *, unsigned revision,
                         const Config *, ShellTooltip *, const ShellSystem *,
-                        const Controls *, int metric, cui_rect monitor, cui_rect anchor);
+                        const Controls *, int target, cui_rect monitor, cui_rect anchor);
 int shell_panel_open(const ShellHost *, const Config *, ShellPanel *, enum ShellAction,
                      int monitor, int x, int y, int w, int h, int by, int bh,
                      float anchor, Time time);

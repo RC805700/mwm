@@ -605,9 +605,10 @@ static const char *layout_icons[] = {
 	floating_icon,
 };
 
-static const char *title_icons[TitleStateCount] = {
-	[TitleSticky] = "<path d='m14 3 7 7-2 2-2-1-3 4v3l-2 2-8-8 2-2h3l4-3-1-2zM8 16l-5 5'/>",
-	[TitleFloating] = floating_icon,
+static const struct { const char *icon, *label; } title_indicators[TitleStateCount] = {
+	[TitleSticky] = {"<path d='m14 3 7 7-2 2-2-1-3 4v3l-2 2-8-8 2-2h3l4-3-1-2zM8 16l-5 5'/>",
+	                 "Sticky across tags"},
+	[TitleFloating] = {floating_icon, "Floating window"},
 };
 
 static const char *usage_icons[MetricControl] = {
@@ -1205,12 +1206,12 @@ bar_traffic(Frame *f, const Traffic *traffic, int metric, cui_rect r, cui_color 
 }
 
 int
-shell_bar_metric(const ShellBar *bar, int x, int y)
+shell_bar_tooltip(const ShellBar *bar, int x, int y)
 {
-	for (int i = 0; i < MetricCount; ++i)
-		if (inside(bar->metrics[i], x, y))
+	for (int i = 0; i < TooltipCount; ++i)
+		if (inside(bar->tooltips[i], x, y))
 			return i;
-	return MetricNone;
+	return TooltipNone;
 }
 
 typedef struct {
@@ -1352,7 +1353,11 @@ bar_item_draw(Frame *f, ShellBar *bar, const ShellBarModel *m, enum BarItem kind
 			if (!bar->title_state[i])
 				continue;
 			cui_rect symbol = {r.x+pad-scale, r.y+(r.h-size)/2, size, size};
-			icon(f, 43+i, symbol, title_icons[i], ink, &title_icon_states[i]);
+			icon(f, 43+i, symbol, title_indicators[i].icon, ink, &title_icon_states[i]);
+			if (m->title[0]) {
+				cui_rect hover = {symbol.x, r.y, TitleStateWidth*scale, r.h};
+				bar->tooltips[TooltipTitleState+i] = group_rect(f, hover);
+			}
 			pad += TitleStateWidth*scale;
 		}
 		char title[256];
@@ -1397,19 +1402,19 @@ bar_item_draw(Frame *f, ShellBar *bar, const ShellBarModel *m, enum BarItem kind
 	case BarRam: {
 		int metric = kind - BarCpu;
 		int history[] = {c->cpu_history, c->gpu_history, c->ram_history};
-		bar->metrics[metric] = group_rect(f, r);
+		bar->tooltips[metric] = group_rect(f, r);
 		bar_usage(f, &bar->usage_charts[metric], &m->system->usage[metric], usage_temperature(m->system, metric),
 		          metric, history[metric], r, fg, accent);
 		break;
 	}
 	case BarLoad:
-		bar->metrics[MetricLoad] = group_rect(f, r);
+		bar->tooltips[MetricLoad] = group_rect(f, r);
 		bar_load(f, m->system, r, fg, accent);
 		break;
 	case BarNetwork:
 	case BarDisk: {
 		int metric = kind - BarCpu;
-		bar->metrics[metric] = group_rect(f, r);
+		bar->tooltips[metric] = group_rect(f, r);
 		bar_traffic(f, kind == BarNetwork ? &m->system->activity.network : &m->system->activity.disk,
 		            metric, r, fg, accent);
 		break;
@@ -1423,7 +1428,7 @@ bar_item_draw(Frame *f, ShellBar *bar, const ShellBarModel *m, enum BarItem kind
 		int level = control == ControlBattery ? data->level : controls_value(m->controls, control);
 		cui_rect symbol = {r.x+((int)r.w-size)/2, r.y+((int)r.h-size)/2, size, size};
 		level_icon(f, 1000+control*10, symbol, control, data, level, fg, bg, accent);
-		bar->metrics[MetricControl+control] = group_rect(f, r);
+		bar->tooltips[MetricControl+control] = group_rect(f, r);
 		hit(f, r, ActBattery+control, 0);
 		break;
 	}
@@ -1463,7 +1468,7 @@ shell_bar_draw(const ShellHost *host, const ShellFont *font, unsigned revision,
 	Frame f = {bar->surface.ui, font, c, bar->hits, 0, COUNT(bar->hits),
 	           bar->hover_x, bar->hover_y, host->composited, fade, font->bar_size, {0, 0, 0, 0}};
 	cui_set_reduced_motion(f.ui, !config_motion_enabled(c));
-	memset(bar->metrics, 0, sizeof bar->metrics);
+	memset(bar->tooltips, 0, sizeof bar->tooltips);
 	bar->tray_clip_width = 0;
 	cui_rect shapes[MAX_BAR_SEGMENTS];
 	int n = 0, margin = MIN(config_px(c, c->barmargin), w / 8);
@@ -1683,19 +1688,21 @@ format_rate(char *text, size_t size, double rate)
 void
 shell_tooltip_draw(const ShellHost *host, const ShellFont *font, unsigned revision,
                    const Config *c, ShellTooltip *tip, const ShellSystem *system,
-                   const Controls *controls, int metric, cui_rect monitor, cui_rect anchor)
+                   const Controls *controls, int target, cui_rect monitor, cui_rect anchor)
 {
 	const float scale = font->scale;
 	const int padding = config_px(c, 11), gap = config_px(c, 6);
-	int load = metric == MetricLoad;
-	int kind = metric - MetricControl;
-	const char *name = kind >= 0 ? control_name[kind] : metric_name[metric];
-	if (metric == UsageGpu && system->activity.gpu_kind == GpuAwake)
+	int load = target == MetricLoad;
+	int title_state = target >= TooltipTitleState;
+	int kind = target >= MetricControl && target < MetricCount ? target - MetricControl : -1;
+	const char *name = title_state ? title_indicators[target-TooltipTitleState].label
+	                   : kind >= 0 ? control_name[kind] : metric_name[target];
+	if (target == UsageGpu && system->activity.gpu_kind == GpuAwake)
 		name = "GPU active time";
-	const Traffic *traffic = metric == MetricNetwork ? &system->activity.network
-	                         : metric == MetricDisk ? &system->activity.disk : NULL;
+	const Traffic *traffic = target == MetricNetwork ? &system->activity.network
+	                         : target == MetricDisk ? &system->activity.disk : NULL;
 	const ControlReading *reading = kind >= 0 ? &controls->reading[kind] : NULL;
-	const Temperature *sensor = usage_temperature(system, metric);
+	const Temperature *sensor = usage_temperature(system, target);
 	char temperature[24] = "Unavailable";
 	if (sensor && sensor->path[0])
 		snprintf(temperature, sizeof temperature, "%.1f °C", sensor->millidegrees / 1000.0);
@@ -1703,19 +1710,23 @@ shell_tooltip_draw(const ShellHost *host, const ShellFont *font, unsigned revisi
 	Frame f = {.font = font, .config = c, .composite = host->composited, .size = size};
 	int pad = host->composited && c->shadows && c->shadow_opacity ? config_px(c, 4*c->bar_shadow_blur) : 0;
 	int row = ceilf(size) + config_px(c, 8);
-	int gpu_missing = metric == UsageGpu && system->activity.gpu_kind == GpuUnavailable;
+	int gpu_missing = target == UsageGpu && system->activity.gpu_kind == GpuUnavailable;
 	const char *example = (reading && !reading->available) || gpu_missing ? "Unavailable"
 	                      : reading && reading->muted ? "Muted" : "100%";
-	int width = load || traffic ? 13*size : textwidth(&f, name, size, medium) +
-	            textwidth(&f, example, size, mono) + 2*padding + config_px(c, 14);
-	if (!reading)
+	int width = textwidth(&f, name, size, medium) + 2*padding;
+	if (load || traffic)
+		width = 13*size;
+	else if (!title_state)
+		width += textwidth(&f, example, size, mono) + config_px(c, 14);
+	int show_interval = !reading && !title_state;
+	if (show_interval)
 		width = MAX(width, textwidth(&f, "Update interval", size-2*scale, regular) +
 		            textwidth(&f, "60000 ms", size-2*scale, mono) + 2*padding + config_px(c, 14));
 	if (sensor)
 		width = MAX(width, textwidth(&f, "Temperature", size-scale, regular) +
 		            textwidth(&f, temperature, size, mono) + 2*padding + config_px(c, 14));
 	int rows = load || traffic ? 3 : 1 + (sensor != NULL);
-	int height = (rows + !reading)*row + config_px(c, 12);
+	int height = (rows + show_interval)*row + config_px(c, 12);
 	int w = width + 2*pad, h = height + 2*pad;
 	if (w > monitor.w || h + anchor.h + gap > monitor.h) {
 		shell_tooltip_hide(host, c, tip);
@@ -1737,9 +1748,12 @@ shell_tooltip_draw(const ShellHost *host, const ShellFont *font, unsigned revisi
 		                         CWOverrideRedirect | CWBackPixel | CWBorderPixel | CWColormap | CWEventMask, &attrs);
 		XClassHint klass = {"mwm-tooltip", "mwm"};
 		XSetClassHint(dpy, tip->win, &klass);
-		XStoreName(dpy, tip->win, "mwm system tooltip");
 	} else if (memcmp(&geometry, &tip->geometry, sizeof geometry)) {
 		XMoveResizeWindow(dpy, tip->win, geometry.x, geometry.y + tip->offset, w, h);
+	}
+	if (!tip->mapped || tip->target != target) {
+		XStoreName(dpy, tip->win, title_state ? name : "mwm system tooltip");
+		tip->target = target;
 	}
 	tip->geometry = geometry;
 	if (!shell_surface_begin(host, font, revision, &tip->surface, tip->win, w, h, 0))
@@ -1771,8 +1785,8 @@ shell_tooltip_draw(const ShellHost *host, const ShellFont *font, unsigned revisi
 			      value_color, size, mono, CUI_ALIGN_CENTER);
 		}
 	} else if (traffic) {
-		const char *labels[] = {metric == MetricNetwork ? "Download" : "Read",
-		                        metric == MetricNetwork ? "Upload" : "Write"};
+		const char *labels[] = {target == MetricNetwork ? "Download" : "Read",
+		                        target == MetricNetwork ? "Upload" : "Write"};
 		for (int i = 0; i < 2; ++i) {
 			char rate[40] = "–";
 			if (traffic->count)
@@ -1790,9 +1804,9 @@ shell_tooltip_draw(const ShellHost *host, const ShellFont *font, unsigned revisi
 			snprintf(text, sizeof text, "%d%%", value);
 		label(&f, 3, (cui_rect){pad+padding, pad+6*scale, inner, row}, text,
 		      reading->available ? control_color(c, kind, value, accent) : muted, size, mono, CUI_ALIGN_END);
-	} else {
+	} else if (!title_state) {
 		char text[20] = "–";
-		const cui_chart_datum *latest = latest_usage(&system->usage[metric]);
+		const cui_chart_datum *latest = latest_usage(&system->usage[target]);
 		if (latest)
 			snprintf(text, sizeof text, "%d%%", (int)round(latest->value));
 		else if (gpu_missing)
@@ -1802,11 +1816,11 @@ shell_tooltip_draw(const ShellHost *host, const ShellFont *font, unsigned revisi
 	}
 	if (sensor) {
 		cui_rect line = {pad+padding, pad+6*scale+row, inner, row};
-		cui_color color = sensor->path[0] ? temperature_color(c, metric, sensor->millidegrees, fg) : muted;
+		cui_color color = sensor->path[0] ? temperature_color(c, target, sensor->millidegrees, fg) : muted;
 		label(&f, 4, line, "Temperature", muted, size-scale, regular, CUI_ALIGN_START);
 		label(&f, 5, line, temperature, color, size, mono, CUI_ALIGN_END);
 	}
-	if (!reading) {
+	if (show_interval) {
 		char interval[24];
 		snprintf(interval, sizeof interval, "%d ms", system->interval);
 		cui_rect footer = {pad+padding, pad+6*scale+rows*row, inner, row};

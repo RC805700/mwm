@@ -44,6 +44,8 @@ Geist and Geist Mono with an Xresources palette and a Runware-generated Alpine w
   compositor* (turn off if your compositor already rounds corners).
 - **CUI bar and panels** with Geist and Geist Mono, rounded segments, animated
   tag selection, a monthly calendar, world clocks and a timer.
+- **Window title indicators** show a pushpin for sticky and overlapping windows
+  for floating. Hover over either icon for its label.
 - **GPU-composited motion** for tag switches, window transfers, and tiled
   layout changes with the optional Picom patch.
 - **XEmbed system tray** styled alongside the other segments.

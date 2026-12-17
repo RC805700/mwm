@@ -1970,7 +1970,7 @@ paintbar(Monitor *m, time_t now, double tick, int separator)
 		XDefineCursor(dpy, m->barwin, cursor[style]);
 		m->bar.pointer = style;
 	}
-	if (tooltip.mapped && shell_bar_metric(&m->bar, m->bar.hover_x, m->bar.hover_y) != MetricNone)
+	if (tooltip.mapped && shell_bar_tooltip(&m->bar, m->bar.hover_x, m->bar.hover_y) != TooltipNone)
 		tooltip.dirty = 1;
 	if (owns_tray) {
 		/* A replacement bar maps above the existing tray on display changes. */
@@ -2101,8 +2101,8 @@ bar_adjust(const Monitor *m, ShellHit hit, int x, int y, const XButtonEvent *eve
 		return 1;
 	if (button != Button4 && button != Button5)
 		return 0;
-	int metric = shell_bar_metric(&m->bar, x, y);
-	if (metric >= UsageCpu && metric <= MetricDisk) {
+	int target = shell_bar_tooltip(&m->bar, x, y);
+	if (target >= UsageCpu && target <= MetricDisk) {
 		adjust_system_interval(button == Button4);
 		return 1;
 	}
@@ -5419,17 +5419,17 @@ sample_system(double tick, unsigned items)
 }
 
 static double
-system_tooltip_tick(double tick)
+tooltip_tick(double tick)
 {
 	static Window hovered_bar;
-	static int hovered_metric = MetricNone;
+	static int hovered_target = TooltipNone;
 	static double due;
 	Monitor *m = NULL;
-	int metric = MetricNone;
+	int target = TooltipNone;
 	if (barvisible && bar_level == 1 && !panel.win && settings.tooltip_delay >= 0)
 		for (m = mons; m; m = m->next) {
-			metric = shell_bar_metric(&m->bar, m->bar.hover_x, m->bar.hover_y);
-			if (metric != MetricNone)
+			target = shell_bar_tooltip(&m->bar, m->bar.hover_x, m->bar.hover_y);
+			if (target != TooltipNone)
 				break;
 		}
 	if (!m) {
@@ -5437,20 +5437,20 @@ system_tooltip_tick(double tick)
 		shell_tooltip_hide(&shell, &settings, &tooltip);
 		return 0;
 	}
-	if (m->barwin != hovered_bar || metric != hovered_metric) {
+	if (m->barwin != hovered_bar || target != hovered_target) {
 		due = tick + (tooltip.mapped ? 0 : settings.tooltip_delay / 1000.0);
 		hovered_bar = m->barwin;
-		hovered_metric = metric;
+		hovered_target = target;
 		tooltip.dirty = 1;
 	}
 	if (tick < due)
 		return due;
 	if (tooltip.dirty || !tooltip.mapped) {
-		cui_rect anchor = m->bar.metrics[metric];
+		cui_rect anchor = m->bar.tooltips[target];
 		anchor.x += m->mx;
 		anchor.y += m->by;
 		shell_tooltip_draw(&shell, &shellfont, theme_revision, &settings, &tooltip, &system_stats,
-		                   &controls, metric, (cui_rect){m->mx, m->my, m->mw, m->mh}, anchor);
+		                   &controls, target, (cui_rect){m->mx, m->my, m->mw, m->mh}, anchor);
 	}
 	return 0;
 }
@@ -5592,7 +5592,7 @@ ui_tick(void)
 	}
 	if (can_animate)
 		frame = tick + 0.016;
-	double tooltip_next = system_tooltip_tick(tick);
+	double tooltip_next = tooltip_tick(tick);
 	animating |= shell_tooltip_motion(&shell, &settings, &tooltip, tick, can_animate);
 	int timeout = animating || panel_animating ? MAX(1, (int)ceil((frame-tick)*1000)) : 1000;
 	timeout = MIN(timeout, controls_timeout);
