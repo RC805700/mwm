@@ -1928,6 +1928,7 @@ paintbar(Monitor *m, time_t now, double tick, int separator)
 	m->bardirty = 0;
 	if (!bar_level)
 		return;
+	const Client *c = m->sel;
 	int owns_tray = systray && systray->monitor == m->num;
 	int tray_width = owns_tray ? systray->width : 0;
 	int inset = shell_bar_inset(&settings);
@@ -1939,7 +1940,10 @@ paintbar(Monitor *m, time_t now, double tick, int separator)
 		.clip_top = MAX(0, m->my-m->by), .clip_bottom = MIN(bh, m->my+m->mh-m->by),
 		.tray_width = tray_width, .tray_shown = tray_width && systrayvisible && settings.showsystray,
 		.tag = m->seltag, .layout = m->seltag < 0 ? -1 : tagstate[m->seltag].layout,
-		.title = m->sel ? m->sel->name : "", .status = stext, .system = &system_stats,
+		.title = c ? c->name : "", .status = stext, .system = &system_stats,
+		/* Fullscreen temporarily sets isfloating for geometry and stacking. */
+		.title_state = {[TitleSticky] = c && c->issticky,
+		                [TitleFloating] = c && (c->isfullscreen ? c->oldstate : c->isfloating)},
 		.controls = &controls, .clock_separator = separator,
 		.hidden = hidden_segments | (m->num == primary_monitor ? 0 : settings.primary_segments),
 	};
@@ -2879,8 +2883,10 @@ updatewindowtype(Client *c)
 
 	if (state == netatom[NetWMFullscreen])
 		setfullscreen(c, 1);
-	if (wtype == netatom[NetWMWindowTypeDialog])
+	if (wtype == netatom[NetWMWindowTypeDialog] && !c->isfloating) {
 		c->isfloating = 1;
+		drawbar(clientmon(c));
+	}
 }
 
 void

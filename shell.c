@@ -596,11 +596,18 @@ static const char *icons[ActTimerFoldOpen + 1] = {
 };
 
 /* Runware layout concepts redrawn on the bar's 24px outline grid. */
+static const char floating_icon[] =
+	"<path d='M7 15.5H4.5A1.5 1.5 0 0 1 3 14V5.5A1.5 1.5 0 0 1 4.5 4h12A1.5 1.5 0 0 1 18 5.5V8'/>"
+	"<rect x='7' y='8' width='14' height='12' rx='1.5'/>";
 static const char *layout_icons[] = {
 	"<rect x='3' y='5.5' width='18' height='13' rx='1.5'/><path d='M9 5.5v13m6-13v13'/>",
 	"<rect x='3' y='5.5' width='18' height='13' rx='1.5'/><path d='M12 5.5v13m0-6.5h9'/>",
-	"<path d='M7 15.5H4.5A1.5 1.5 0 0 1 3 14V5.5A1.5 1.5 0 0 1 4.5 4h12A1.5 1.5 0 0 1 18 5.5V8'/>"
-	"<rect x='7' y='8' width='14' height='12' rx='1.5'/>",
+	floating_icon,
+};
+
+static const char *title_icons[TitleStateCount] = {
+	[TitleSticky] = "<path d='m14 3 7 7-2 2-2-1-3 4v3l-2 2-8-8 2-2h3l4-3-1-2zM8 16l-5 5'/>",
+	[TitleFloating] = floating_icon,
 };
 
 static const char *usage_icons[MetricControl] = {
@@ -655,6 +662,7 @@ icon(Frame *f, int id, cui_rect rect, const char *paths, cui_color fg, cui_icon_
 
 static cui_icon_state icon_states[COUNT(icons)];
 static cui_icon_state layout_states[COUNT(layout_icons)];
+static cui_icon_state title_icon_states[TitleStateCount];
 static cui_icon_state usage_states[MetricControl];
 static cui_icon_state control_outline_states[ControlCount], control_fill_states[ControlCount];
 static cui_icon_state charge_state, mute_state;
@@ -666,6 +674,8 @@ shell_icons_free(void)
 		cui_icon_state_destroy(&icon_states[i]);
 	for (int i = 0; i < COUNT(layout_states); ++i)
 		cui_icon_state_destroy(&layout_states[i]);
+	for (int i = 0; i < TitleStateCount; ++i)
+		cui_icon_state_destroy(&title_icon_states[i]);
 	for (int i = 0; i < MetricControl; ++i)
 		cui_icon_state_destroy(&usage_states[i]);
 	for (int i = 0; i < ControlCount; ++i) {
@@ -984,6 +994,7 @@ bar_layout(Frame *f, cui_rect r, int layout, cui_color accent)
 }
 
 enum { GroupPadding = 8, GroupGap = 9, SystemGap = 5, UsageIconSize = 18, UsageMinWidth = 16, LoadMinWidth = 18 };
+enum { TitleSearchWidth = 24, TitleStateIconSize = 17, TitleStateWidth = 19 };
 static const char *metric_name[MetricControl] = {
 	[UsageCpu] = "CPU utilization", [UsageGpu] = "GPU utilization", [UsageRam] = "RAM utilization",
 	[MetricLoad] = "Load average", [MetricNetwork] = "Network activity", [MetricDisk] = "Disk activity",
@@ -1335,9 +1346,18 @@ bar_item_draw(Frame *f, ShellBar *bar, const ShellBarModel *m, enum BarItem kind
 	case BarTitle: {
 		cui_color ink = c->palette[SchemeTitle][ColFg];
 		glyph(f, 41, r.x+scale, r.y+(r.h-17*scale)/2, 17*scale, ActPalette, accent);
+		float pad = TitleSearchWidth*scale;
+		float size = fminf(TitleStateIconSize*scale, r.h);
+		for (int i = 0; i < TitleStateCount; ++i) {
+			if (!bar->title_state[i])
+				continue;
+			cui_rect symbol = {r.x+pad-scale, r.y+(r.h-size)/2, size, size};
+			icon(f, 43+i, symbol, title_icons[i], ink, &title_icon_states[i]);
+			pad += TitleStateWidth*scale;
+		}
 		char title[256];
-		ellipsize(f->font, title, sizeof title, bar->title, r.w-24*scale, f->size, medium);
-		label(f, 42, (cui_rect){r.x+24*scale, r.y, r.w-24*scale, r.h}, title,
+		ellipsize(f->font, title, sizeof title, bar->title, r.w-pad, f->size, medium);
+		label(f, 42, (cui_rect){r.x+pad, r.y, r.w-pad, r.h}, title,
 		      ink, f->size, medium, CUI_ALIGN_START);
 		if (m->title[0])
 			hit(f, r, ActPalette, 0);
@@ -1429,8 +1449,10 @@ shell_bar_draw(const ShellHost *host, const ShellFont *font, unsigned revision,
 	bar->animating = 0;
 	if (m->status[0])
 		snprintf(bar->status, sizeof bar->status, "%s", m->status);
-	if (m->title[0])
+	if (m->title[0]) {
 		snprintf(bar->title, sizeof bar->title, "%s", m->title);
+		memcpy(bar->title_state, m->title_state, sizeof bar->title_state);
+	}
 	ShellHit hover = shell_hit(bar->hits, bar->nhits, bar->hover_x, bar->hover_y);
 	int hovered = hover.action * (MAX_TAGS + 1) + hover.value;
 	if (bar->hovered != hovered) {
@@ -1466,7 +1488,11 @@ shell_bar_draw(const ShellHost *host, const ShellFont *font, unsigned revision,
 	char status[512];
 	cui_text_color_span spans[64];
 	status_parse(bar->status, status, spans, c->palette[SchemeStatus][ColFg]);
-	int tags = tags_width(&f, m), title = bar->title[0] ? textwidth(&f, bar->title, size, medium) + 24*scale : 0;
+	int title_icons_width = 0;
+	for (int i = 0; i < TitleStateCount; ++i)
+		title_icons_width += bar->title_state[i] ? TitleStateWidth : 0;
+	int tags = tags_width(&f, m);
+	int title = bar->title[0] ? textwidth(&f, bar->title, size, medium) + (TitleSearchWidth+title_icons_width)*scale : 0;
 	int statusw = status[0] ? textwidth(&f, status, size, mono) : 0;
 	if (m->title[0])
 		statusw = MIN(statusw, w/3);
@@ -1475,7 +1501,7 @@ shell_bar_draw(const ShellHost *host, const ShellFont *font, unsigned revision,
 	ItemSize sizes[BarItemCount] = {
 		[BarTags] = {tags, MIN(tags, config_px(c, 32)), 0},
 		[BarLayout] = {m->layout < 0 ? 0 : config_px(c, LayoutButtonWidth-6), m->layout < 0 ? 0 : config_px(c, 18), 0},
-		[BarTitle] = {title, MIN(config_px(c, 38), title), 0},
+		[BarTitle] = {title, MIN(config_px(c, 38+title_icons_width), title), 0},
 		[BarStatus] = {statusw, MIN(statusw, config_px(c, 24)), 0},
 		[BarCpu] = {icon_size+system_gap+config_px(c, c->cpu_width), icon_size, 0},
 		[BarGpu] = {icon_size+system_gap+config_px(c, c->gpu_width), icon_size, 0},
