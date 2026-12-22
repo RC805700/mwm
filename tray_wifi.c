@@ -386,6 +386,8 @@ scan_result(Tray *tray, GVariant *reply, GError *error, gpointer data)
 		scan_finished(tray);
 		if (data)
 			tray_error(tray, error, "Could not scan for networks");
+	} else if (tray->failed) {
+		tray_status(tray, FALSE, "");
 	}
 }
 
