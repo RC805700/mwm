@@ -189,6 +189,7 @@ static void applyrules(Client *c);
 static int applysizehints(Client *c, int *x, int *y, int *w, int *h, int interact);
 static void arrange(Monitor *m);
 static void arrangemon(Monitor *m);
+static void activate(Client *c);
 static void attach(Client *c);
 static void attachafter(Client *c, Client *after);
 static void attachstack(Client *c);
@@ -1182,6 +1183,27 @@ done:
 	focus(NULL);
 	if (compositor)
 		motion_message(compositor, TagSlideCommit, settings.tag_slide_easing, 0, 0, 0);
+	drawbars();
+}
+
+/* EWMH activation: bring the requested window forward, switching its
+ * monitor to the window's tag if it is currently showing another one. */
+static void
+activate(Client *c)
+{
+	Monitor *m;
+
+	if (!c || !(m = clientmon(c)) || c->neverfocus || c->isdock)
+		return;
+	if (m->seltag != c->tag && c->mode != WindowSticky) {
+		m->seltag = c->tag;
+		selmon = m;
+		arrange(NULL);
+	} else if (m != selmon) {
+		selmon = m;
+	}
+	focus(c);
+	restack(m);
 	drawbars();
 }
 
@@ -2557,8 +2579,7 @@ clientmessage(XEvent *e)
 				seturgent(c, 1);
 		}
 	} else if (cme->message_type == netatom[NetActiveWindow]) {
-		if (c != selmon->sel && !c->isurgent)
-			seturgent(c, 1);
+		activate(c);
 	}
 }
 
