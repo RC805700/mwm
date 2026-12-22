@@ -79,6 +79,8 @@ config_defaults(Config *c)
 		c->tagmon[i] = i == 0 ? 0 : -1;
 	}
 	memcpy(c->rules, rules, sizeof rules);
+	for (size_t i = 0; i < COUNT(rules); ++i)
+		c->rules[i].sticky = -1;
 	char placement[sizeof default_segments];
 	strcpy(placement, default_segments);
 	read_segments(c, placement, NULL, 0);
@@ -368,12 +370,13 @@ read_rule(Rule *r, const char *key, const char *v)
 	if (!strcmp(key, "tag")) return copy_value(r->tag, sizeof r->tag, v);
 	if (!strcmp(key, "type"))
 		return copy_value(r->type, sizeof r->type, !strncmp(v, "_NET_WM_WINDOW_TYPE_", 20) ? v + 20 : v);
-	if (!strcmp(key, "floating")) {
+	if (!strcmp(key, "floating") || !strcmp(key, "sticky")) {
+		int *value = !strcmp(key, "floating") ? &r->floating : &r->sticky;
 		if (!strcmp(v, "true") || !strcmp(v, "false")) {
-			r->floating = !strcmp(v, "true");
+			*value = !strcmp(v, "true");
 			return 1;
 		}
-		return integer(v, 0, 1, &r->floating);
+		return integer(v, 0, 1, value);
 	}
 	return 0;
 }
@@ -629,7 +632,7 @@ config_read(Config *c, const char *path, int required, char error[CONFIG_ERROR])
 				}
 				rule_lines[c->nrules] = number;
 				rule = &c->rules[c->nrules++];
-				*rule = (Rule){.floating = -1};
+				*rule = (Rule){.floating = -1, .sticky = -1};
 			} else {
 				const char *sections[] = {"bar", "layout", "theme", "motion", "tray", "panels", "clock", "system",
 				                          "timezones", "tags", "tag_monitors", "monitors", "segments", "controls", "applets"};

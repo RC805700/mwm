@@ -30,7 +30,7 @@ typedef struct {
 
 typedef struct {
 	char class[64], instance[64], title[128], tag[64], type[64];
-	int floating;
+	int floating, sticky;
 } Rule;
 
 typedef struct {
