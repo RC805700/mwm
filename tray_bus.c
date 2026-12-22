@@ -10,6 +10,10 @@ free_entry(gpointer data)
 	g_free(entry->label);
 	g_free(entry->detail);
 	g_free(entry->body);
+	for (int i = 0; i < entry->nactions; i++) {
+		g_free(entry->actions[i].key);
+		g_free(entry->actions[i].label);
+	}
 	g_free(entry);
 }
 

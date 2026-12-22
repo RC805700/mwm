@@ -325,7 +325,7 @@ redraw(gpointer data)
 		const TrayHit *hit = tray_hit(w, w->hover_x, w->hover_y);
 		enum TrayCursor style = !hit ? TrayCursorNormal : hit->kind == HitField ? TrayCursorText : TrayCursorHand;
 		if (w->pointer != style) {
-			XChangeActivePointerGrab(w->host.dpy, ButtonPressMask | PointerMotionMask,
+			XChangeActivePointerGrab(w->host.dpy, ButtonPressMask | ButtonReleaseMask | PointerMotionMask,
 			                         w->cursors[style], CurrentTime);
 			w->pointer = style;
 		}
@@ -379,17 +379,19 @@ tray_popup(Tray *tray)
 	v->hover_x = v->hover_y = v->selected = -1;
 	v->pointer = TrayCursorNormal;
 	g_clear_pointer(&v->expanded, g_free);
+	g_clear_pointer(&v->press_row, g_free);
+	v->swiped = FALSE;
 	size_panel(tray);
 	XSetWindowAttributes attrs = {
 		.override_redirect = True, .background_pixel = 0, .border_pixel = 0, .colormap = h->cmap,
-		.event_mask = ExposureMask | ButtonPressMask | PointerMotionMask | KeyPressMask,
+		.event_mask = ExposureMask | ButtonPressMask | ButtonReleaseMask | PointerMotionMask | KeyPressMask,
 	};
 	v->panel = XCreateWindow(h->dpy, h->root, v->x, v->y+v->offset_y, v->width+2*v->pad, v->height+2*v->pad,
 	                         0, h->depth, InputOutput, h->visual,
 	                         CWOverrideRedirect | CWBackPixel | CWBorderPixel | CWColormap | CWEventMask, &attrs);
 	set_class(h->dpy, v->panel, "mwm-panel", applets[tray->kind].panel_title);
 	XMapRaised(h->dpy, v->panel);
-	int pointer = XGrabPointer(h->dpy, v->panel, False, ButtonPressMask | PointerMotionMask,
+	int pointer = XGrabPointer(h->dpy, v->panel, False, ButtonPressMask | ButtonReleaseMask | PointerMotionMask,
 	                           GrabModeAsync, GrabModeAsync, None, v->cursors[v->pointer], CurrentTime);
 	int keyboard = XGrabKeyboard(h->dpy, v->panel, False, GrabModeAsync, GrabModeAsync, CurrentTime);
 	if (pointer != GrabSuccess || keyboard != GrabSuccess) {
@@ -433,6 +435,8 @@ close_panel(Tray *tray, gboolean abort)
 	shell_popup_dismiss(&w->host, &tray->config, &w->exit, w->panel, &w->panel_surface, w->direction);
 	w->panel = None;
 	w->paste_pending = FALSE;
+	g_clear_pointer(&w->press_row, g_free);
+	w->swiped = FALSE;
 	if (abort && tray->answer)
 		tray->answer(tray, FALSE);
 	if (w->exit.win)
@@ -497,6 +501,28 @@ field_edit(Tray *tray, const char *bytes, size_t length, KeySym key)
 	tray_changed(tray);
 }
 
+static TrayEntry *
+entry_by_id(Tray *tray, const char *id)
+{
+	for (guint i = 0; tray->rows && i < tray->rows->len; ++i) {
+		TrayEntry *row = tray->rows->pdata[i];
+		if (row && id && !strcmp(row->id, id))
+			return row;
+	}
+	return NULL;
+}
+
+static void
+notification_expand_row(Tray *tray, const char *id)
+{
+	TrayWindow *w = tray->window;
+	g_free(w->expanded);
+	w->expanded = g_strdup(id);
+	w->detail_scroll = 0;
+	w->detail_bounds = (cui_rect){0};
+	tray_changed(tray);
+}
+
 static void
 row_action(Tray *tray, const char *id)
 {
@@ -504,12 +530,18 @@ row_action(Tray *tray, const char *id)
 		tray_action(tray, TrayRow, id);
 		return;
 	}
-	TrayWindow *w = tray->window;
-	g_free(w->expanded);
-	w->expanded = g_strdup(id);
-	w->detail_scroll = 0;
-	w->detail_bounds = (cui_rect){0};
-	tray_changed(tray);
+	/* tapping a notification body invokes its default action (Open) like a
+	 * phone tap; the chevron opens the detail/action buttons, and rows
+	 * without a default action expand to show their actions and body */
+	TrayEntry *row = entry_by_id(tray, id);
+	if (row)
+		for (int i = 0; i < row->nactions; ++i)
+			if (!strcmp(row->actions[i].key, "default")) {
+				nod_invoke(tray, row->id, row->actions[i].key);
+				tray_hide(tray);
+				return;
+			}
+	notification_expand_row(tray, id);
 }
 
 static void
@@ -608,6 +640,13 @@ panel_key(Tray *tray, XKeyEvent *event)
 			tray_changed(tray);
 		} else if (key == XK_Delete) {
 			tray_action(tray, TrayForget, expanded->id);
+		} else if (key == XK_Return || key == XK_KP_Enter) {
+			for (int i = 0; i < expanded->nactions; ++i)
+				if (!strcmp(expanded->actions[i].key, "default")) {
+					nod_invoke(tray, expanded->id, expanded->actions[i].key);
+					tray_hide(tray);
+					return;
+				}
 		} else if (key == XK_Up || key == XK_Down || key == XK_Page_Up || key == XK_Page_Down) {
 			int step = config_px(&tray->config, 40);
 			int delta = key == XK_Up ? -step : key == XK_Down ? step :
@@ -686,6 +725,16 @@ panel_click(Tray *tray, XButtonEvent *event)
 			tray_action(tray, TrayForget, hit.row);
 		if (event->button != Button1)
 			return;
+		if (tray->kind == TrayNotifications && hit.kind == HitRow) {
+			/* defer a notification row press: release either taps (default
+			 * action / detail) or swipes left/right to dismiss */
+			g_free(w->press_row);
+			w->press_row = g_strdup(hit.row);
+			w->press_x = x;
+			w->press_y = y;
+			w->swiped = FALSE;
+			return;
+		}
 		switch (hit.kind) {
 		case HitRadio: tray_action(tray, TrayToggle, NULL); break;
 		case HitScan: tray_action(tray, TrayScan, NULL); break;
@@ -701,9 +750,33 @@ panel_click(Tray *tray, XButtonEvent *event)
 		case HitClear: tray_action(tray, TrayClear, NULL); break;
 		case HitBack: g_clear_pointer(&w->expanded, g_free); break;
 		case HitDisplayAction: tray_action(tray, hit.value, NULL); break;
+		case HitExpand: notification_expand_row(tray, hit.row); break;
+		case HitAction: {
+			TrayEntry *row = entry_by_id(tray, hit.row);
+			if (row && hit.value >= 0 && hit.value < row->nactions) {
+				nod_invoke(tray, row->id, row->actions[hit.value].key);
+				tray_hide(tray);
+			}
+			break;
+		}
 		}
 		tray_changed(tray);
 	}
+}
+
+static void
+panel_release(Tray *tray, XButtonEvent *event)
+{
+	TrayWindow *w = tray->window;
+	if (event->button != Button1 || !w->press_row)
+		return;
+	if (w->swiped)
+		tray_action(tray, TrayForget, w->press_row);
+	else
+		row_action(tray, w->press_row);
+	g_clear_pointer(&w->press_row, g_free);
+	w->swiped = FALSE;
+	tray_changed(tray);
 }
 
 static void
@@ -784,11 +857,15 @@ window_events(gint fd, GIOCondition condition, gpointer data)
 		} else if (v->panel && window == v->panel) {
 			if (event.type == ButtonPress)
 				panel_click(tray, &event.xbutton);
+			if (event.type == ButtonRelease)
+				panel_release(tray, &event.xbutton);
 			if (event.type == KeyPress)
 				panel_key(tray, &event.xkey);
 			if (event.type == MotionNotify) {
 				v->hover_x = event.xmotion.x;
 				v->hover_y = event.xmotion.y;
+				if (v->press_row && abs(event.xmotion.x - v->press_x) >= config_px(&tray->config, 56))
+					v->swiped = TRUE;
 				tray_changed(tray);
 			}
 			if (event.type == SelectionNotify)
@@ -942,6 +1019,7 @@ main(int argc, char **argv)
 	shell_font_free(&win.font);
 	tray_ui_glyphs_free(&win);
 	g_free(win.expanded);
+	g_free(win.press_row);
 	if (win.im)
 		XCloseIM(win.im);
 	XCloseDisplay(dpy);

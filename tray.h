@@ -12,9 +12,16 @@ enum TrayAction { TrayToggle, TrayScan, TrayRow, TrayForget, TrayHidden, TrayVis
 enum TrayIcon { TraySignal, TrayDevice, TrayVpn, TrayHeadphones, TrayKeyboard, TrayMouse, TrayComputer, TrayGamepad,
                 TrayMonitor, TrayDisplayRow, TrayDisplayColumn, TrayDisplayTwoAbove, TrayIconCount };
 
+#define TrayMaxActions 4
+typedef struct {
+	char *key, *label;
+} TrayEntryAction;
+
 typedef struct {
 	char *id, *label, *detail, *body;
 	guint64 received;
+	TrayEntryAction actions[TrayMaxActions];
+	int nactions;
 	enum TrayIcon icon;
 	int active, saved, strength;
 } TrayEntry;
@@ -97,6 +104,7 @@ void bluetooth_action(Tray *, enum TrayAction, const char *);
 void bluetooth_configure(Tray *);
 void nod_start(Tray *);
 void nod_action(Tray *, enum TrayAction, const char *);
+void nod_invoke(Tray *, const char *id, const char *key);
 void displays_start(Tray *);
 void displays_stop(Tray *);
 void displays_configure(Tray *, gboolean command_changed);

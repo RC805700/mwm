@@ -30,6 +30,7 @@ static const char *glyphs[GlyphCount] = {
 	[GlyphBell] = "<path d='M10 20a2 2 0 0 0 4 0M18 9a6 6 0 0 0-12 0c0 4.5-1 6-2 7.5h16C19 15 18 13.5 18 9Z'/>",
 	[GlyphBellOff] = "<path d='m3 3 18 18m-11-1a2 2 0 0 0 4 0M6.4 7A6 6 0 0 0 6 9c0 4.5-1 6-2 7.5h12.5M10.2 3.3A6 6 0 0 1 18 9c0 2 .2 3.5.6 4.7'/>",
 	[GlyphClose] = "<path d='m6 6 12 12M18 6 6 18'/>",
+	[GlyphChevron] = "<path d='m9 6 6 6-6 6'/>",
 	/* Undocked's display and arrangement artwork. See LICENSE.heroicons. */
 	[GlyphMonitor] = "<path d='M9 17.25v1.007a3 3 0 0 1-.879 2.122L7.5 21h9l-.621-.621A3 3 0 0 1 15 18.257V17.25m6-12V15a2.25 2.25 0 0 1-2.25 2.25H5.25A2.25 2.25 0 0 1 3 15V5.25m18 0A2.25 2.25 0 0 0 18.75 3H5.25A2.25 2.25 0 0 0 3 5.25m18 0V12a2.25 2.25 0 0 1-2.25 2.25H5.25A2.25 2.25 0 0 1 3 12V5.25'/>",
 	[GlyphDisplayRow] = "<rect x='3' y='4.5' width='18' height='15' rx='1.125'/><path d='M9 4.5v15m6-15v15'/>",
@@ -166,7 +167,8 @@ tray_expanded(Tray *tray)
 }
 
 enum { Header = 85, Footer = 35, RowSpacing = 44,
-       NotifyHeader = 74, NotifyToolbar = 34, NotifyRow = 74, NotifyFooter = 28,
+       NotifyHeader = 74, NotifyToolbar = 34, NotifyRow = 74, NotifyFooter = 28, NotifyActions = 46,
+       NotifyButton = 36,
        DisplayHeader = 66, DisplayToolbar = 40, DisplayFooter = 65 };
 
 static gboolean
@@ -196,8 +198,11 @@ tray_ui_height(Tray *tray, int available)
 		int notification_height = config_px(c, NotifyRow);
 		int rows = MAX(0, (available-chrome)/notification_height);
 		win->visible_rows = MIN(MIN(rows, tray->config.applet_rows), (int)tray->rows->len);
-		int content = tray_expanded(tray) ? CLAMP((int)ceilf(win->detail_bounds.h)+config_px(c, 4), notification_height, 4*notification_height)
-		                                  : MAX(1, win->visible_rows)*notification_height;
+		TrayEntry *expanded = tray_expanded(tray);
+		int actions = expanded && expanded->nactions ? config_px(c, NotifyActions) : 0;
+		int content = expanded ? CLAMP((int)ceilf(win->detail_bounds.h)+config_px(c, 4)+actions,
+		                               notification_height, 4*notification_height+actions)
+		                        : MAX(1, win->visible_rows)*notification_height;
 		return MIN(available, chrome+content);
 	}
 	if (tray->kind == TrayDisplays) {
@@ -426,30 +431,68 @@ notification_remove(Drawing *d, int id, cui_rect rect, const char *row)
 }
 
 static void
-notification_detail(Drawing *d, TrayEntry *entry, int x, int y, int w)
+action_button(Drawing *d, int id, cui_rect rect, const char *label, int index, const char *row, gboolean primary)
+{
+	const float scale = d->win->font.scale;
+	cui_color fill = primary ? d->accent : d->card;
+	if (inside(rect, d->win->hover_x, d->win->hover_y))
+		fill = cui_color_mix_oklab(fill, d->fg, 0.16f);
+	box(d->ui, id, rect, d->radius, fill, primary ? transparent : d->line, primary ? 0 : scale);
+	text_at(d, id+1, (cui_rect){rect.x+4*scale, rect.y, rect.w-8*scale, rect.h}, label,
+	        primary ? d->ink : d->fg, d->size-3*scale, medium, CUI_ALIGN_CENTER);
+	hit(d, rect, HitAction, index, row);
+}
+
+static void
+notification_expand(Drawing *d, int id, cui_rect rect, const char *row)
+{
+	const float scale = d->win->font.scale;
+	gboolean hover = inside(rect, d->win->hover_x, d->win->hover_y);
+	if (hover)
+		box(d->ui, id, rect, d->radius, d->line, transparent, 0);
+	glyph(d->win, d->ui, id+1, rect.x+5*scale, rect.y+5*scale, 14*scale, GlyphChevron, hover ? d->fg : d->muted);
+	hit(d, rect, HitExpand, 0, row);
+}
+
+static void
+notification_detail(Tray *tray, Drawing *d, TrayEntry *entry, int x, int y, int w)
 {
 	const float scale = d->win->font.scale;
 	TrayWindow *v = d->win;
 	text_button(d, 430, (cui_rect){x, y+2*scale, 58*scale, 25*scale}, "‹ Back", HitBack);
 	notification_remove(d, 433, (cui_rect){x+w-26*scale, y+2*scale, 24*scale, 24*scale}, entry->id);
 	y += (int)roundf(NotifyToolbar*scale);
-	int height = MAX(0, v->pad+v->height-13*scale-y);
+	int actions_h = entry->nactions ? config_px(&tray->config, NotifyActions) : 0;
+	int height = MAX(0, v->pad+v->height-13*scale-y-actions_h);
 	box(d->ui, 435, (cui_rect){x, y, w, height}, d->radius, d->card, d->line, scale);
-	if (height <= 18*scale)
-		return;
-	cui_rect clip = {x+12*scale, y+9*scale, w-24*scale, height-18*scale};
-	v->detail_viewport = clip.h;
-	v->detail_scroll = CLAMP(v->detail_scroll, 0, MAX(0, (int)v->detail_bounds.h-v->detail_viewport));
-	cui_begin_absolute_box(d->ui, 436, (cui_box){.width = clip.w, .height = clip.h, .clip = true,
-	                       .offset_y = -v->detail_scroll}, clip);
-	cui_begin_box(d->ui, 437, (cui_box){.width = clip.w, .gap = 5*scale});
-	cui_text_ex(d->ui, cui_string(entry->detail), d->size-5*scale, d->muted, d->size, mono);
-	cui_text_ex(d->ui, cui_string(entry->label), d->size, d->fg, d->size+4*scale, medium);
-	if (*entry->body)
-		cui_text_ex(d->ui, cui_string(entry->body), d->size-3*scale, d->fg, d->size+3*scale, regular);
-	cui_end_box(d->ui);
-	cui_end_box(d->ui);
-	cui_track_bounds(d->ui, 437, &v->detail_bounds);
+	if (height > 18*scale) {
+		cui_rect clip = {x+12*scale, y+9*scale, w-24*scale, height-18*scale};
+		v->detail_viewport = clip.h;
+		v->detail_scroll = CLAMP(v->detail_scroll, 0, MAX(0, (int)v->detail_bounds.h-v->detail_viewport));
+		cui_begin_absolute_box(d->ui, 436, (cui_box){.width = clip.w, .height = clip.h, .clip = true,
+		                       .offset_y = -v->detail_scroll}, clip);
+		cui_begin_box(d->ui, 437, (cui_box){.width = clip.w, .gap = 5*scale});
+		cui_text_ex(d->ui, cui_string(entry->detail), d->size-5*scale, d->muted, d->size, mono);
+		cui_text_ex(d->ui, cui_string(entry->label), d->size, d->fg, d->size+4*scale, medium);
+		if (*entry->body)
+			cui_text_ex(d->ui, cui_string(entry->body), d->size-3*scale, d->fg, d->size+3*scale, regular);
+		cui_end_box(d->ui);
+		cui_end_box(d->ui);
+		cui_track_bounds(d->ui, 437, &v->detail_bounds);
+	} else {
+		v->detail_bounds = (cui_rect){0};
+	}
+	if (entry->nactions) {
+		int gap = config_px(&tray->config, 6);
+		int bh = config_px(&tray->config, NotifyButton);
+		int bw = (w - gap*(entry->nactions-1)) / entry->nactions;
+		int by = v->pad+v->height-13*scale-bh;
+		for (int i = 0; i < entry->nactions; i++) {
+			cui_rect r = {x+i*(bw+gap), by, bw, bh};
+			action_button(d, 440+i*3, r, entry->actions[i].label, i, entry->id,
+			              !strcmp(entry->actions[i].key, "default"));
+		}
+	}
 }
 
 static void
@@ -471,7 +514,7 @@ notifications_panel(Tray *tray, Drawing *d, int x, int y, int w)
 	box(d->ui, 406, (cui_rect){x, y-4*scale, w, scale}, 0, d->line, transparent, 0);
 	TrayEntry *expanded = tray_expanded(tray);
 	if (expanded) {
-		notification_detail(d, expanded, x, y, w);
+		notification_detail(tray, d, expanded, x, y, w);
 		return;
 	}
 	text_at(d, 407, (cui_rect){x, y, w-95*scale, 28*scale}, "Recent", d->fg, d->size-3*scale, medium, CUI_ALIGN_START);
@@ -481,22 +524,23 @@ notifications_panel(Tray *tray, Drawing *d, int x, int y, int w)
 	for (int i = 0; i < v->visible_rows; ++i) {
 		int index = v->scroll+i;
 		TrayEntry *row = tray->rows->pdata[index];
-		int id = 500+i*8;
+		int id = 500+i*12;
 		cui_rect r = {x, y+i*config_px(&tray->config, NotifyRow), w, (NotifyRow-6)*scale};
 		gboolean hover = inside(r, v->hover_x, v->hover_y) || index == v->selected;
 		cui_color fill = hover ? cui_color_mix_oklab(d->bg, d->accent, 0.18f) : d->card;
 		box(d->ui, id, r, d->radius, fill, transparent, 0);
 		if (row->active)
 			box(d->ui, id+1, (cui_rect){r.x+5*scale, r.y+9*scale, 2*scale, r.h-18*scale}, scale, d->danger, transparent, 0);
-		text_at(d, id+2, (cui_rect){r.x+12*scale, r.y+4*scale, w-48*scale, 20*scale}, row->label,
+		text_at(d, id+2, (cui_rect){r.x+12*scale, r.y+4*scale, w-78*scale, 20*scale}, row->label,
 		        d->fg, d->size-2*scale, medium, CUI_ALIGN_START);
 		g_autofree char *preview = tray_label(row->body);
-		text_at(d, id+3, (cui_rect){r.x+12*scale, r.y+25*scale, w-24*scale, 19*scale}, preview,
+		text_at(d, id+3, (cui_rect){r.x+12*scale, r.y+25*scale, w-78*scale, 19*scale}, preview,
 		        d->fg, d->size-4*scale, regular, CUI_ALIGN_START);
-		text_at(d, id+4, (cui_rect){r.x+12*scale, r.y+46*scale, w-24*scale, 16*scale}, row->detail,
+		text_at(d, id+4, (cui_rect){r.x+12*scale, r.y+46*scale, w-78*scale, 16*scale}, row->detail,
 		        d->muted, d->size-5*scale, mono, CUI_ALIGN_START);
 		hit(d, r, HitRow, index, row->id);
 		notification_remove(d, id+5, (cui_rect){r.x+w-30*scale, r.y+4*scale, 24*scale, 24*scale}, row->id);
+		notification_expand(d, id+7, (cui_rect){r.x+w-56*scale, r.y+4*scale, 24*scale, 24*scale}, row->id);
 	}
 	if (!total) {
 		const char *empty = !tray->available ? tray->subtitle : !tray->history_available ? "Update nod to view recent notifications"

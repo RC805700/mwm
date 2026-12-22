@@ -10,7 +10,7 @@
 
 typedef struct {
 	guint subscription;
-	gboolean dnd_unsupported, status_pending, status_again, history_known, history_pending, history_again;
+	gboolean dnd_unsupported, status_pending, status_again, history_known, history_pending, history_again, legacy_history;
 } NodState;
 
 static void status(Tray *);
@@ -129,6 +129,42 @@ unseen_head(Tray *tray, GVariant *list)
 }
 
 static void
+history_fill(Tray *tray, GVariant *list, gboolean detailed)
+{
+	g_ptr_array_set_size(tray->rows, 0);
+	guint n = g_variant_n_children(list);
+	for (guint i = 0; i < n; i++) {
+		g_autoptr(GVariant) item = g_variant_get_child_value(list, i);
+		guint32 id;
+		guint64 received;
+		guchar urgency;
+		const char *app, *summary, *body;
+		g_autoptr(GVariant) actions = NULL;
+		if (detailed)
+			g_variant_get(item, "(utysss@as)", &id, &received, &urgency, &app, &summary, &body, &actions);
+		else
+			g_variant_get(item, "(utysss)", &id, &received, &urgency, &app, &summary, &body);
+		char key[16];
+		g_snprintf(key, sizeof key, "%u", id);
+		g_autofree char *detail = notification_detail(app, received);
+		TrayEntry *row = tray_entry(tray, key, *summary ? summary : *app ? app : "Notification", detail,
+		                           TrayDevice, urgency == 2, FALSE, 0);
+		row->body = g_strdup(body);
+		row->received = received;
+		if (actions) {
+			gsize count = g_variant_n_children(actions);
+			for (gsize a = 0; a + 1 < count && row->nactions < TrayMaxActions; a += 2) {
+				g_autoptr(GVariant) k = g_variant_get_child_value(actions, a);
+				g_autoptr(GVariant) l = g_variant_get_child_value(actions, a + 1);
+				row->actions[row->nactions].key = g_strdup(g_variant_get_string(k, NULL));
+				row->actions[row->nactions].label = g_strdup(g_variant_get_string(l, NULL));
+				row->nactions++;
+			}
+		}
+	}
+}
+
+static void
 history_done(Tray *tray, GVariant *reply, GError *error, gpointer data)
 {
 	(void)data;
@@ -136,30 +172,21 @@ history_done(Tray *tray, GVariant *reply, GError *error, gpointer data)
 		return;
 	NodState *state = tray->backend;
 	state->history_pending = FALSE;
-	if (reply && g_variant_is_of_type(reply, G_VARIANT_TYPE("(a(utysss))"))) {
+	gboolean detailed = reply && g_variant_is_of_type(reply, G_VARIANT_TYPE("(a(utysssas))"));
+	gboolean legacy = reply && g_variant_is_of_type(reply, G_VARIANT_TYPE("(a(utysss))"));
+	if (detailed || legacy) {
 		state->history_known = tray->history_available = TRUE;
 		g_autoptr(GVariant) list = g_variant_get_child_value(reply, 0);
 		gboolean latest_is_new = unseen_head(tray, list);
-		g_ptr_array_set_size(tray->rows, 0);
-		GVariantIter items;
-		g_variant_iter_init(&items, list);
-		guint32 id;
-		guint64 received;
-		guchar urgency;
-		const char *app, *summary, *body;
-		while (g_variant_iter_loop(&items, "(uty&s&s&s)", &id, &received, &urgency, &app, &summary, &body)) {
-			char key[16];
-			g_snprintf(key, sizeof key, "%u", id);
-			g_autofree char *detail = notification_detail(app, received);
-			TrayEntry *row = tray_entry(tray, key, *summary ? summary : *app ? app : "Notification", detail,
-			                           TrayDevice, urgency == 2, FALSE, 0);
-			row->body = g_strdup(body);
-			row->received = received;
-		}
+		history_fill(tray, list, detailed);
 		if (latest_is_new && !tray_panel_open(tray))
 			tray->unread = TRUE;
 		if (!tray->rows->len)
 			tray->unread = FALSE;
+	} else if (unsupported(error) && !state->legacy_history) {
+		state->legacy_history = TRUE;
+		history(tray);
+		return;
 	} else if (unsupported(error)) {
 		state->history_known = TRUE;
 		tray->history_available = FALSE;
@@ -184,7 +211,7 @@ history(Tray *tray)
 		return;
 	}
 	state->history_pending = TRUE;
-	tray_call(tray, NOD_PATH, NOD_HISTORY, "List", NULL, 2000, history_done, NULL);
+	tray_call(tray, NOD_PATH, NOD_HISTORY, state->legacy_history ? "List" : "ListDetailed", NULL, 2000, history_done, NULL);
 }
 
 static void
@@ -264,7 +291,16 @@ nod_action(Tray *tray, enum TrayAction action, const char *id)
 	} else if (action == TrayClear && tray->history_available) {
 		tray_call(tray, NOD_PATH, NOD_HISTORY, "Clear", NULL, 2000, history_changed, NULL);
 	} else if (action == TrayForget && tray->history_available && id) {
-		tray_call(tray, NOD_PATH, NOD_HISTORY, "Remove", g_variant_new("(u)", (guint32)strtoul(id, NULL, 10)),
+		tray_call(tray, NOD_PATH, NOD_HISTORY, "Dismiss", g_variant_new("(u)", (guint32)strtoul(id, NULL, 10)),
 		          2000, history_changed, NULL);
 	}
+}
+
+void
+nod_invoke(Tray *tray, const char *id, const char *key)
+{
+	if (!tray->available || !id || !key)
+		return;
+	tray_call(tray, NOD_PATH, NOD_HISTORY, "Invoke",
+	          g_variant_new("(us)", (guint32)strtoul(id, NULL, 10), key), 2000, NULL, NULL);
 }

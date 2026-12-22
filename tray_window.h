@@ -5,7 +5,7 @@
 #include "cui/cui_icon.h"
 
 enum TrayHitKind { HitRadio, HitScan, HitRow, HitForget, HitField, HitAccept, HitCancel, HitWifi,
-                 HitVpn, HitHidden, HitVisible, HitClear, HitBack, HitDisplayAction };
+                 HitVpn, HitHidden, HitVisible, HitClear, HitBack, HitDisplayAction, HitAction, HitExpand };
 enum TrayCursor { TrayCursorNormal, TrayCursorHand, TrayCursorText, TrayCursorCount };
 typedef struct {
 	cui_rect rect;
@@ -18,7 +18,7 @@ enum {
 	GlyphWifi0, GlyphWifi1, GlyphWifi2, GlyphWifi3, GlyphWifi4, GlyphWifiOff,
 	GlyphBluetooth, GlyphBluetoothOff, GlyphDevice, GlyphVpn, GlyphLock, GlyphRefresh,
 	GlyphForget, GlyphHeadphones, GlyphKeyboard, GlyphMouse, GlyphComputer, GlyphGamepad,
-	GlyphBell, GlyphBellOff, GlyphClose,
+	GlyphBell, GlyphBellOff, GlyphClose, GlyphChevron,
 	GlyphMonitor, GlyphDisplayRow, GlyphDisplayColumn, GlyphDisplayTwoAbove, GlyphCount,
 };
 
@@ -42,6 +42,9 @@ typedef struct {
 	int screen, icon_w, icon_h, pad, width, height, x, y, offset_y, direction;
 	int hover_x, hover_y, scroll, visible_rows, selected, tab;
 	char *expanded;
+	char *press_row;
+	int press_x, press_y;
+	gboolean swiped;
 	int detail_scroll, detail_viewport;
 	cui_rect detail_bounds;
 	int field, cursor, field_scroll, fields_visible;
